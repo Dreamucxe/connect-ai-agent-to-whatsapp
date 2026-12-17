@@ -1,0 +1,42 @@
+# Render Blueprint for Connect an AI Agent to WhatsApp.
+#
+# Free plan note: persistent disks require a paid instance type. On the free
+# plan Render wipes the filesystem on every deploy/restart, which signs the
+# WhatsApp session out and asks for a new QR scan. For a persistent session,
+# either switch the plan to Starter (the disk below then keeps data/ across
+# deploys) or deploy on a VPS / Fly.io / Railway with a volume.
+services:
+  - type: web
+    name: whatsapp-ai-agent
+    runtime: node
+    plan: starter
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: 22
+      - key: DATA_DIR
+        value: /opt/render/project/src/data
+      - key: OWNER_NUMBER
+        sync: false
+      - key: AI_API_KEY
+        sync: false
+      - key: AI_BASE_URL
+        value: https://api.openai.com/v1
+      - key: AI_MODEL
+        value: gpt-4o-mini
+      - key: AI_ACCESS
+        value: owner
+      - key: AI_VOICE
+        value: "on"
+      - key: AI_GROUPS
+        value: "on"
+      - key: AI_GROUP_MODE
+        value: mention
+      - key: STICKERS
+        value: "on"
+    disk:
+      name: data
+      mountPath: /opt/render/project/src/data
+      sizeGB: 1

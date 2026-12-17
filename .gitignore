@@ -1,0 +1,27 @@
+# Dependencies
+node_modules/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+config.env
+
+# WhatsApp session credentials — these are as sensitive as a password.
+data/
+auth_info/
+auth_info_baileys/
+auth_info_main/
+*.tgz
+
+# Logs and runtime files
+*.log
+npm-debug.log*
+tmp/
+.qr.png
+qr.png
+
+# Editor and OS noise
+.DS_Store
+.idea/
+.vscode/
