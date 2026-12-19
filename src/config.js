@@ -123,7 +123,17 @@ function buildConfig(source = process.env) {
       perMinute: envInt(source, 'AI_RATE_LIMIT', 8, 1, 120),
     },
 
-    presence: envBool(source, 'SEND_PRESENCE', false),
+    presence: envBool(source, 'SEND_PRESENCE', true),
+
+    burst: {
+      waitMs: envInt(source, 'BURST_WAIT_MS', 2500, 0, 15_000),
+      maxWaitMs: envInt(source, 'BURST_MAX_WAIT_MS', 8000, 0, 60_000),
+    },
+
+    split: {
+      enabled: envBool(source, 'SPLIT_REPLIES', true),
+      maxChars: envInt(source, 'SPLIT_MAX_CHARS', 400, 100, 3500),
+    },
 
     commands: {
       prefix: envText(source, 'PREFIX', '.'),
@@ -188,7 +198,9 @@ function summaryLines(config) {
     `vision     ${config.vision ? 'on' : 'off'}`,
     `groups     ${config.groups.enabled ? config.groups.mode : 'off'}`,
     `stickers   ${config.stickers.enabled ? `on (max ${config.stickers.max})` : 'off'}`,
-    `presence   ${config.presence ? 'typing indicator on' : 'off (no typing/recording indicators)'}`,
+    `typing     ${config.presence ? 'auto typing on (composing/paused)' : 'off (no typing/recording indicators)'}`,
+    `batching   ${config.burst.waitMs ? `waits ${config.burst.waitMs}ms for quick follow-ups (max ${config.burst.maxWaitMs}ms)` : 'off'}`,
+    `split      ${config.split.enabled ? `on (short texts up to ${config.split.maxChars} chars)` : 'off'}`,
     `connect    ${config.connect.pin ? `page on (/connect), auto-pair ${config.connect.autoPair ? 'on' : 'off'}` : 'page off (set CONNECT_PIN to enable)'}`,
     `snapshots  ${config.snapshots.enabled ? `on (every ${Math.round(config.snapshots.intervalMs / 60000)} min while connected)` : 'off'}`,
     `data dir   ${config.dataDir}`,

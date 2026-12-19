@@ -247,15 +247,18 @@ Everything the bot stores lives under `DATA_DIR` (default `./data`):
 - History is written atomically a moment after each reply.
 - Delete `data/history.json` to forget every chat.
 
-## 12. Typing / recording indicators
+## 12. Typing, batching and reply length
 
-By default the bot sends **no presence updates at all** — no "typing…" and no "recording audio…" indicator.
+Auto typing is on by default: the bot shows **"typing…"** (`composing`) while it prepares a reply and `paused` afterwards. It never sends `recording`. To keep chats completely quiet, set `SEND_PRESENCE=off`.
 
 ```dotenv
-SEND_PRESENCE=off
+SEND_PRESENCE=on
+BURST_WAIT_MS=2500    # wait for quick follow-up messages, answer once (0 off)
+SPLIT_REPLIES=on      # split long replies into several short texts
+SPLIT_MAX_CHARS=400
 ```
 
-If you set `SEND_PRESENCE=on`, it sends `composing` before each model call and `paused` afterwards. It never sends `recording`.
+Burst batching holds each message for `BURST_WAIT_MS` (capped by `BURST_MAX_WAIT_MS`, default 8000) so several rapid messages are combined into one answer. Long replies are split into short messages on paragraph and sentence boundaries (keeping fenced code blocks together).
 
 ## 13. Stop, restart and back up
 

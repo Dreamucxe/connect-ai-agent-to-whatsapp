@@ -1,6 +1,6 @@
 {
   "name": "connect-ai-agent-to-whatsapp",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Connect an AI agent of your choice to WhatsApp: voice notes, images, memory, group chats and stickers, with no vendor lock-in.",
   "license": "MIT",
   "author": "Contributors",

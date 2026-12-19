@@ -198,6 +198,67 @@ function chunkText(text, max = 3500) {
   return chunks.filter(Boolean)
 }
 
+/**
+ * Split a reply into several short texts for a natural texting rhythm.
+ * Paragraphs and sentences stay together when they fit; fenced code blocks
+ * stay in one piece unless they are longer than maxChars.
+ */
+function splitReply(text, maxChars = 400) {
+  const value = String(text || '').trim()
+  if (!value) return []
+  const limit = Math.floor(Number(maxChars))
+  if (!Number.isFinite(limit) || limit <= 0 || value.length <= limit) return [value]
+
+  const fences = []
+  const masked = value.replace(/```[\s\S]*?```/g, (block) => {
+    fences.push(block)
+    return `\u0000FENCE${fences.length - 1}\u0000`
+  })
+
+  const pieces = []
+  const pushText = (block) => {
+    const trimmed = String(block || '').trim()
+    if (!trimmed) return
+    if (trimmed.length <= limit) {
+      pieces.push(trimmed)
+      return
+    }
+    for (const part of chunkText(trimmed, limit)) pieces.push(part)
+  }
+
+  for (const paragraph of masked.split(/\n{2,}/)) {
+    if (paragraph.trim().length <= limit) {
+      pushText(paragraph)
+      continue
+    }
+    const sentences = paragraph
+      .split(/(?<=[.!?])\s+|\n+/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+    let current = ''
+    for (const sentence of sentences) {
+      const next = current ? `${current} ${sentence}` : sentence
+      if (next.length <= limit) {
+        current = next
+        continue
+      }
+      if (current) pushText(current)
+      current = ''
+      if (sentence.length <= limit) current = sentence
+      else pushText(sentence)
+    }
+    if (current) pushText(current)
+  }
+
+  const out = []
+  for (const piece of pieces) {
+    const restored = piece.replace(/\u0000FENCE(\d+)\u0000/g, (_, index) => fences[Number(index)] || '')
+    if (restored.length <= limit) out.push(restored)
+    else for (const part of chunkText(restored, limit)) out.push(part)
+  }
+  return out.filter(Boolean)
+}
+
 async function sendText(sock, jid, text, quoted = null) {
   const chunks = chunkText(text)
   let last = null
@@ -603,6 +664,7 @@ function createSocketManager({
 }
 
 module.exports = {
+  splitReply,
   createSocketManager,
   extractMessage,
   identitiesOf,

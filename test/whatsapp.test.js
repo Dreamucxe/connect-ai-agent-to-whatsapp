@@ -8,6 +8,7 @@ const {
   identitiesOf,
   isAddressedToBot,
   chunkText,
+  splitReply,
   bareNumber,
 } = require('../src/whatsapp')
 
@@ -172,4 +173,25 @@ test('chunkText splits long replies without losing words', () => {
   assert.equal(chunks.join(' ').replace(/\s+/g, ' '), long.replace(/\s+/g, ' '))
   assert.deepEqual(chunkText('  hello  '), ['hello'])
   assert.deepEqual(chunkText(''), [])
+})
+
+
+test('splitReply keeps short replies whole and splits long ones into short pieces', () => {
+  assert.deepEqual(splitReply('short reply', 100), ['short reply'])
+  assert.deepEqual(splitReply('', 100), [])
+
+  const text = [
+    'First paragraph.',
+    'Second paragraph is longer than the limit and has two sentences in it. Here is the second sentence of that paragraph.',
+    'Third paragraph.',
+  ].join('\n\n')
+  const pieces = splitReply(text, 80)
+  assert.ok(pieces.length > 1)
+  assert.ok(pieces.every((piece) => piece.length <= 80))
+  assert.equal(pieces.join(' ').replace(/\s+/g, ' '), text.replace(/\s+/g, ' '))
+
+  const withCode = `Here is code:\n\n\`\`\`\nconst a = 1;\nconst b = 2;\n\`\`\`\n\nThat is all.`
+  const codePieces = splitReply(withCode, 60)
+  assert.ok(codePieces.some((piece) => piece.includes('const a = 1;') && piece.includes('const b = 2;')))
+  assert.ok(codePieces.every((piece) => piece.length <= 60))
 })

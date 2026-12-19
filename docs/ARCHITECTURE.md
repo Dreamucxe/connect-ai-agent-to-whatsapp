@@ -61,19 +61,20 @@ This page explains how a WhatsApp message becomes an AI reply, what each source 
 5. **Auto-save stickers** from allowed chats in the background (`STICKERS`, `STICKER_AUTOSAVE`). This happens before the mention check.
 6. **Run local commands** (`.help`, `.reset`, `.ping`, `.id`, `.sticker`, `.save`, `.stickers`) without calling the model. Unknown commands fall through.
 7. **Group addressing:** with `AI_GROUP_MODE=mention` (default), a group message must mention the bot, reply to the bot, or contain `@<bot number>`. `AI_GROUP_MODE=all` skips this check.
-8. **Rate limit:** at most `AI_RATE_LIMIT` model turns per chat per minute. Extra messages get one notice per minute.
-9. **Build the user turn** (`buildUserTurn`):
+8. **Burst batching:** hold the message briefly (`BURST_WAIT_MS`, default 2500 ms, capped by `BURST_MAX_WAIT_MS`) so quick follow-ups in the same chat are combined into one user turn and answered once. Local commands skip the batch; `BURST_WAIT_MS=0` disables batching.
+9. **Rate limit:** at most `AI_RATE_LIMIT` model turns per chat per minute. Extra messages get one notice per minute.
+10. **Build the user turn** (`buildUserTurn`):
    - **Voice notes** (direct or quoted): call `transcribe.transcribeFor`, producing a bracket note with the transcript or a failure explanation. If `AI_VOICE=off`/`config.voice.enabled=false`, a note says transcription is off.
    - **Images:** download up to 8 MB and build `data:<mime>;base64,...`. If vision is off, the download fails, or the message is a video/document, add an explanatory bracket note.
    - **Stickers:** add `[The user sent a sticker.]`.
    - **Quoted messages:** add the quoted text or a note about the quoted media type.
-10. **Call the model** with `[system, ...history, user]`. The user message is a content parts array when an image is attached, otherwise a plain string. In groups, text is prefixed with `[Speaker name]: `.
-11. **Handle the reply:**
+11. **Call the model** with `[system, ...history, user]`. The user message is a content parts array when an image is attached, otherwise a plain string. In groups, text is prefixed with `[Speaker name]: `.
+12. **Typing indicator:** when `SEND_PRESENCE=on` (default), the bot sends `composing` before calling the model and `paused` after the reply is sent. `recording` is never sent.
+13. **Handle the reply:**
     - If the reply is exactly `[sticker]` or `[sticker: query]` and the sticker library is enabled and non-empty, `StickerLibrary.send` chooses a sticker and sends it. History records `[sent a sticker]`.
-    - Otherwise `sendText` splits the reply into chunks of at most 3500 characters on paragraph/line/word boundaries and sends each message.
-12. **Persist history:** append the user turn and assistant reply to `HistoryStore`, which debounces writes and saves atomically (tmp file + rename).
-13. **Errors:** provider failures are logged (`[ai] failed: ...`) and the chat receives a short apology. Provider calls are attempted up to three times for network errors, 429 and 5xx; 401/403/404 and other 4xx fail immediately.
-
+    - Otherwise, when `SPLIT_REPLIES=on` (default), `splitReply` breaks long replies into several short messages (up to `SPLIT_MAX_CHARS`, default 400) on paragraph/sentence boundaries, keeping fenced code blocks together; the first part quotes the message. With splitting off, `sendText` chunks at 3500 characters.
+14. **Persist history:** append the user turn and assistant reply to `HistoryStore`, which debounces writes and saves atomically (tmp file + rename).
+15. **Errors:** provider failures are logged (`[ai] failed: ...`) and the chat receives a short apology. Provider calls are attempted up to three times for network errors, 429 and 5xx; 401/403/404 and other 4xx fail immediately.
 ## Modules
 
 | File | Responsibility | Key exports |
@@ -85,7 +86,7 @@ This page explains how a WhatsApp message becomes an AI reply, what each source 
 | `src/sessionSnapshot.js` | Snapshot `data/auth/` to `data/session.tgz` only while connected, validate archives with `tar -tzf`, restore on startup when `data/auth/` is missing, reject corrupt archives. | `configure`, `saveSnapshot`, `scheduleSnapshot`, `restoreSession`, `status` |
 | `src/pairing.js` | Runtime pairing job: temp auth dir, pairing code request, 515 retry, atomic replacement of `data/auth/` on link, auto-pair on logout for the saved number, rate limit (3 starts per 10 min). | `configure`, `startPairing`, `handleConnectionLost`, `noteConnectionOpen`, `statusPayload` |
 | `src/connectPage.js` | PIN-protected `/connect` page and JSON API: signed cookie sessions, CSRF checks, login rate limiting, live status polling, pairing and reconnect actions. | `createConnectPage`, `connectPageHtml`, `loginPage` |
-| `src/agent.js` | Message pipeline, prompts, provider requests and retries, commands, rate limits, sticker token handling, history appends. | `Agent`, `buildSystemPrompt`, `parseStickerToken`, `ProviderError` |
+| `src/agent.js` | Message pipeline, prompts, provider requests and retries, commands, burst batching, typing presence, splitting long replies into short texts, rate limits, sticker token handling, history appends. | `Agent`, `buildSystemPrompt`, `parseStickerToken`, `ProviderError` |
 | `src/transcribe.js` | Voice-note download, multipart transcription request, primary/fallback model with cooldowns, transcript and media caches, in-flight dedupe, failure notes. | `transcribeFor`, `transcribeBuffer`, `audioInfo`, `remember`, `enabled` |
 | `src/memory.js` | Per-chat history store with trimming, debounced atomic writes and corrupt-file tolerance. | `HistoryStore` |
 | `src/stickers.js` | Shared sticker library: download, hash, save, prune, optional vision tagging, query/random selection, sending. | `StickerLibrary`, `parseTags` |
@@ -187,9 +188,15 @@ The model only sees a count in the prompt and emits a token. This keeps sticker 
 
 ## Presence
 
-`SEND_PRESENCE` defaults to `false`. When false, no `sendPresenceUpdate` calls are made.
+`SEND_PRESENCE` defaults to `true`. When false, no `sendPresenceUpdate` calls are made.
 
-When true, `Agent.respond` sends `composing` before the provider call and `paused` in a `finally` block. The value `recording` is never sent anywhere in the codebase.
+When true, `Agent.respond` sends `composing` before the provider call and `paused` in a `finally` block after the reply (or sticker) is sent. There is no artificial delay scaled to reply length. The value `recording` is never sent anywhere in the codebase.
+
+## Burst batching and splitting
+
+`Agent.handle` queues chat messages per chat for `BURST_WAIT_MS` (default 2500 ms) after the first message; every new message pushes the timer to at most `BURST_MAX_WAIT_MS` (default 8000 ms) after the first. When the window closes, `flushBatch` checks the rate limit once and calls `respond` with all queued items; their text and media notes are combined into a single user turn and one reply. Local commands and group messages that do not address the bot never enter the queue.
+
+When `SPLIT_REPLIES=on` (default), `sendReply` uses `splitReply(text, SPLIT_MAX_CHARS)` (default 400) to break long replies into several short WhatsApp messages. Paragraphs and sentences are kept together when they fit; fenced code blocks stay in one piece unless longer than the limit. The first message quotes the original; the rest are sent as follow-ups.
 
 ## Error handling approach
 

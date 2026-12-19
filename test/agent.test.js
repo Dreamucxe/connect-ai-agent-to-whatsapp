@@ -21,6 +21,7 @@ function makeConfig(overrides = {}) {
     AI_BASE_URL: 'https://ai.example/v1',
     AI_MODEL: 'test-model',
     AI_VOICE: 'off',
+    BURST_WAIT_MS: '0',
     ...overrides,
   })
 }
@@ -118,7 +119,7 @@ test('replies to the owner in a DM and records history', async () => {
     { role: 'user', content: 'hello' },
     { role: 'assistant', content: 'Hello back!' },
   ])
-  assert.equal(sock.presence.length, 0, 'no typing/recording indicators by default')
+  assert.deepEqual(sock.presence.map((item) => item.type), ['composing', 'paused'], 'auto typing is on by default')
 
   await agent.handle(dmRaw('second question', 'dm-2'), sock)
   const messages = fetchImpl.calls[1].body.messages
@@ -403,18 +404,93 @@ test('rate limit blocks a burst and sends one notice', async () => {
   assert.match(sock.sent[1].content.text, /Slow down a little/)
 })
 
-test('SEND_PRESENCE=on only sends composing and paused, never recording', async () => {
+test('auto typing sends only composing and paused, never recording; SEND_PRESENCE=off disables it', async () => {
   const fetchImpl = makeFetch('hi')
-  const agent = new Agent({
-    config: makeConfig({ SEND_PRESENCE: 'on' }),
+  const on = new Agent({
+    config: makeConfig(),
     history: memoryHistory(),
     fetchImpl,
     transcribeImpl: silentTranscribe,
     log: () => {},
   })
   const sock = fakeSock()
-  await agent.handle(dmRaw('hello', 'pres-1'), sock)
+  await on.handle(dmRaw('hello', 'pres-1'), sock)
   assert.deepEqual(sock.presence.map((item) => item.type), ['composing', 'paused'])
+  assert.ok(sock.presence.every((item) => item.jid === DM_CHAT))
+  assert.ok(sock.presence.every((item) => item.type !== 'recording'))
+
+  const off = new Agent({
+    config: makeConfig({ SEND_PRESENCE: 'off' }),
+    history: memoryHistory(),
+    fetchImpl,
+    transcribeImpl: silentTranscribe,
+    log: () => {},
+  })
+  const quiet = fakeSock()
+  await off.handle(dmRaw('hello', 'pres-2'), quiet)
+  assert.equal(quiet.presence.length, 0)
+})
+
+test('burst batching answers rapid-fire messages once', async () => {
+  const fetchImpl = makeFetch('one answer')
+  const history = memoryHistory()
+  const agent = new Agent({
+    config: makeConfig({ BURST_WAIT_MS: '40', BURST_MAX_WAIT_MS: '200', SEND_PRESENCE: 'off' }),
+    history,
+    fetchImpl,
+    transcribeImpl: silentTranscribe,
+    log: () => {},
+  })
+  const sock = fakeSock()
+  await agent.handle(dmRaw('hey', 'burst-1'), sock)
+  await agent.handle(dmRaw('are you there?', 'burst-2'), sock)
+  await agent.handle(dmRaw('quick question', 'burst-3'), sock)
+  assert.equal(fetchImpl.calls.length, 0, 'nothing sent before the burst window closes')
+  await new Promise((resolve) => setTimeout(resolve, 120))
+
+  assert.equal(fetchImpl.calls.length, 1)
+  const sentToModel = fetchImpl.calls[0].body.messages.at(-1).content
+  assert.equal(sentToModel, 'hey\nare you there?\nquick question')
+  assert.equal(sock.sent.length, 1)
+  assert.equal(sock.sent[0].content.text, 'one answer')
+  assert.deepEqual(history.entries(DM_CHAT), [
+    { role: 'user', content: 'hey\nare you there?\nquick question' },
+    { role: 'assistant', content: 'one answer' },
+  ])
+})
+
+test('long replies are split into several short texts', async () => {
+  const longReply = [
+    'First paragraph is short.',
+    'Second paragraph has more detail. It keeps going with another sentence so the reply is definitely longer than one short message.',
+    'Third paragraph closes the answer.',
+  ].join('\n\n')
+  const fetchImpl = makeFetch(longReply)
+  const agent = new Agent({
+    config: makeConfig({ SPLIT_REPLIES: 'on', SPLIT_MAX_CHARS: '120', SEND_PRESENCE: 'off' }),
+    history: memoryHistory(),
+    fetchImpl,
+    transcribeImpl: silentTranscribe,
+    log: () => {},
+  })
+  const sock = fakeSock()
+  await agent.handle(dmRaw('explain something', 'split-1'), sock)
+  assert.ok(sock.sent.length > 1)
+  assert.ok(sock.sent.every((item) => item.content.text.length <= 120))
+  assert.equal(sock.sent.map((item) => item.content.text).join(' ').replace(/\s+/g, ' '), longReply.replace(/\s+/g, ' '))
+  assert.ok(sock.sent[0].options && sock.sent[0].options.quoted, 'first part quotes the message')
+  assert.ok(sock.sent.slice(1).every((item) => !item.options || !item.options.quoted), 'only the first part quotes')
+
+  const unsplit = new Agent({
+    config: makeConfig({ SPLIT_REPLIES: 'off' }),
+    history: memoryHistory(),
+    fetchImpl: makeFetch('one long message'),
+    transcribeImpl: silentTranscribe,
+    log: () => {},
+  })
+  const sock2 = fakeSock()
+  await unsplit.handle(dmRaw('hi', 'split-2'), sock2)
+  assert.equal(sock2.sent.length, 1)
 })
 
 test('group sticker messages are auto-saved in allowed chats', async () => {

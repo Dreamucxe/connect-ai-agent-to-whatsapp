@@ -200,6 +200,7 @@ async function main() {
         log(`[session] shutdown snapshot failed: ${err.message}`)
       }
       sessionSnapshot.stop()
+      try { agent.stop() } catch (_) {}
       try { pairing.reset() } catch (_) {}
       try { await manager.stop() } catch (_) {}
       try { if (config.port) server.close() } catch (_) {}

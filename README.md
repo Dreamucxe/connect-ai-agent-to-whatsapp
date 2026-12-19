@@ -19,7 +19,9 @@ No vendor lock-in, no database: one Node.js process, a `.env` file, a folder for
 | **Shared sticker library** | Incoming stickers are saved automatically, tagged by a vision model, and can be sent by the agent or with `.sticker [query]`. |
 | **Groups** | Replies when mentioned or quoted (default), or to every message with `AI_GROUP_MODE=all`. Optional group allowlist. |
 | **Access control** | `owner`, `allowlist` or `all` access modes, plus per-chat rate limiting. |
-| **Quiet by default** | No typing or recording indicators are sent. `SEND_PRESENCE=on` enables only `composing` / `paused`. |
+| **Auto typing** | Shows "typing…" (`composing`, then `paused`) while a reply is being written. `recording` is never sent; `SEND_PRESENCE=off` keeps the chat quiet. |
+| **Burst batching** | Waits a couple of seconds for rapid-fire messages, then answers all of them in one reply (`BURST_WAIT_MS`, `BURST_MAX_WAIT_MS`). |
+| **Short texts** | Long replies are split into several short WhatsApp messages on paragraph/sentence boundaries (`SPLIT_REPLIES`, `SPLIT_MAX_CHARS`). |
 | **Connect page** | Optional PIN-protected `/connect` page shows live connection state, generates pairing codes and reconnects — no terminal or log access needed. |
 | **Auto-pair on logout** | When WhatsApp logs the device out, a fresh pairing code for the saved number is created automatically and shown on the Connect page. |
 | **Reliable reconnects** | One socket per process, stale-event guards, conflict (`440`) retry handling, a socket watchdog and graceful shutdown. |
@@ -125,7 +127,7 @@ WhatsApp ──▶ Baileys socket ──▶ src/agent.js ──▶ provider /cha
                              └─ data/stickers/           WebP files + index.json
 ```
 
-Every message passes through a short pipeline: deduplicate → normalize → access check → auto-save stickers → local commands → group addressing → rate limit → transcribe/vision → build prompt + history → call provider (with retries) → send reply (or a sticker) → save history.
+Every message passes through a short pipeline: deduplicate → normalize → access check → auto-save stickers → local commands → group addressing → burst batching → rate limit → transcribe/vision → build prompt + history → call provider (with retries) → send reply (split into short texts, or a sticker) → save history. While the reply is being prepared the bot shows a typing indicator.
 
 Read **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for module-by-module details and how to extend it.
 
@@ -166,7 +168,7 @@ Read **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for module-by-module detai
 npm test
 ```
 
-The test suite runs fully offline: provider calls are mocked, WhatsApp media downloads are stubbed, and history/stickers use temporary directories. It covers configuration validation, message parsing, group addressing, provider error handling, voice-note fallback, sticker selection, history persistence, connection state, session snapshots, pairing validation and the Connect page (PIN, cookie, CSRF).
+The test suite runs fully offline: provider calls are mocked, WhatsApp media downloads are stubbed, and history/stickers use temporary directories. It covers configuration validation, message parsing, group addressing, provider error handling, voice-note fallback, sticker selection, history persistence, auto typing, burst batching, short-text splitting, connection state, session snapshots, pairing validation and the Connect page (PIN, cookie, CSRF).
 
 You can also try the agent without WhatsApp or an API key:
 

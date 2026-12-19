@@ -107,7 +107,11 @@ History contains the last `HISTORY_LIMIT` messages of addressed turns. `.reset` 
 | Variable | Default | Description |
 |---|---|---|
 | `PAIRING_NUMBER` | — | The WhatsApp number to link when using an 8-character pairing code instead of a QR code. Remove it after linking. |
-| `SEND_PRESENCE` | `off` | When off, no `composing` or `recording` presence is ever sent. When on, the bot sends `composing` while generating and `paused` afterwards. `recording` is never sent. |
+| `SEND_PRESENCE` | `on` | Auto typing: sends `composing` while the reply is being prepared and `paused` afterwards. `recording` is never sent. Set `off` to send no presence at all. |
+| `BURST_WAIT_MS` | `2500` | Burst batching: wait this long after a message for quick follow-ups in the same chat, then answer once with all of them combined (0–15000 ms). Set `0` to disable batching. |
+| `BURST_MAX_WAIT_MS` | `8000` | Maximum time a burst window stays open while messages keep arriving (0–60000 ms). Must be at least `BURST_WAIT_MS`. |
+| `SPLIT_REPLIES` | `on` | Split long replies into several short WhatsApp messages on paragraph, sentence and word boundaries. Set `off` to send one message per reply (chunked only past 3500 chars). |
+| `SPLIT_MAX_CHARS` | `400` | Target maximum characters per split message (100–3500). Fenced code blocks stay together unless longer than this. |
 | `CONNECT_PIN` | — | PIN for the `/connect` page. Leave empty to disable the page. Use a non-guessable PIN and HTTPS in production. |
 | `PAIR_NUMBERS` | `OWNER_NUMBER` | Comma-separated numbers allowed to be paired from the Connect page. |
 | `AUTO_PAIR` | `on` | Generate a fresh pairing code automatically when WhatsApp logs the device out (401). The code appears on `/connect` and in the logs. `off` disables it. |
@@ -146,7 +150,9 @@ AI_GROUP_MODE=mention
 STICKERS=on
 AGENT_NAME=Nova
 HISTORY_LIMIT=20
-SEND_PRESENCE=off
+SEND_PRESENCE=on
+BURST_WAIT_MS=2500
+SPLIT_REPLIES=on
 DATA_DIR=./data
 PORT=3000
 ```

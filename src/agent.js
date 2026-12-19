@@ -13,6 +13,7 @@ const {
   extractMessage,
   identitiesOf,
   isAddressedToBot,
+  splitReply,
   sendText,
   downloadMedia,
 } = require('./whatsapp')
@@ -114,6 +115,71 @@ class Agent {
     this.seen = new Map()
     this.rate = new Map()
     this.rateNotices = new Map()
+    this.batches = new Map()
+  }
+
+  /** Stop pending burst timers (called on shutdown). */
+  stop() {
+    for (const batch of this.batches.values()) {
+      if (batch.timer) clearTimeout(batch.timer)
+    }
+    this.batches.clear()
+  }
+
+  /**
+   * Hold a message briefly so quick follow-ups from the same chat are answered
+   * in one model call instead of one reply per message.
+   */
+  enqueue(extracted, sock, raw) {
+    const chat = extracted.chat
+    const waitMs = Number(this.config.burst && this.config.burst.waitMs) || 0
+    if (waitMs <= 0) return false
+    const maxWaitMs = Math.max(waitMs, Number(this.config.burst.maxWaitMs) || waitMs)
+    let batch = this.batches.get(chat)
+    if (!batch) {
+      batch = { items: [], timer: null, startedAt: Date.now() }
+      this.batches.set(chat, batch)
+    }
+    batch.items.push({ extracted, sock, raw })
+    if (batch.timer) clearTimeout(batch.timer)
+    const elapsed = Date.now() - batch.startedAt
+    const remaining = Math.max(0, maxWaitMs - elapsed)
+    const delay = Math.min(waitMs, remaining)
+    batch.timer = setTimeout(() => {
+      this.flushBatch(chat).catch((err) => {
+        this.log(`[ai] batch failed: ${(err && err.message) || err}`)
+      })
+    }, delay)
+    return true
+  }
+
+  async flushBatch(chat) {
+    const batch = this.batches.get(chat)
+    if (!batch) return
+    this.batches.delete(chat)
+    if (batch.timer) clearTimeout(batch.timer)
+    const items = batch.items.slice()
+    if (!items.length) return
+    const last = items[items.length - 1]
+    if (!this.allowRate(chat)) {
+      this.noticeRateLimit(last.extracted, last.sock, last.raw)
+      return
+    }
+    await this.respond({ extracted: last.extracted, sock: last.sock, raw: last.raw, items })
+  }
+
+  /** Send a reply, splitting long text into several short messages. */
+  async sendReply(sock, chat, text, raw) {
+    const split = this.config.split || { enabled: false, maxChars: 3500 }
+    if (!split.enabled || split.maxChars >= 3500) {
+      await sendText(sock, chat, text, raw)
+      return 1
+    }
+    const pieces = splitReply(text, split.maxChars)
+    for (let i = 0; i < pieces.length; i += 1) {
+      await sendText(sock, chat, pieces[i], i === 0 ? raw : undefined)
+    }
+    return pieces.length
   }
 
   chatAllowed(extracted) {
@@ -384,15 +450,37 @@ class Agent {
     throw lastError || new Error('AI request failed')
   }
 
-  async respond({ extracted, sock, raw }) {
-    const { chat, isGroup } = extracted
+  async respond({ extracted, sock, raw, items = null }) {
+    const list = items && items.length ? items : [{ extracted, sock, raw }]
+    const last = list[list.length - 1]
+    const lastExtracted = last.extracted || extracted
+    const { chat } = lastExtracted
+    const isGroup = list.some((item) => item.extracted && item.extracted.isGroup)
+    const targetSock = last.sock || sock
+    const targetRaw = last.raw || raw
     try {
-      const { userText, storedText, imageDataUrl } = await this.buildUserTurn(extracted)
-      if (!userText && !imageDataUrl) return
+      const turns = []
+      for (const item of list) {
+        const turn = await this.buildUserTurn(item.extracted)
+        if (!turn.userText && !turn.imageDataUrl) continue
+        const speaker = item.extracted.isGroup ? `[${item.extracted.senderName || 'Member'}]: ` : ''
+        turns.push({
+          modelText: `${speaker}${turn.userText}`,
+          historyText: `${speaker}${turn.storedText}`,
+          imageDataUrl: turn.imageDataUrl,
+        })
+      }
+      if (!turns.length) return
 
-      const speaker = isGroup ? `[${extracted.senderName || 'Member'}]: ` : ''
-      const modelText = `${speaker}${userText}`
-      const historyText = `${speaker}${storedText}`
+      const modelText = turns.map((turn) => turn.modelText).join('\n')
+      const historyText = turns.map((turn) => turn.historyText).join('\n')
+      const images = turns.map((turn) => turn.imageDataUrl).filter(Boolean)
+      const userContent = images.length
+        ? [
+            { type: 'text', text: modelText },
+            ...images.map((url) => ({ type: 'image_url', image_url: { url } })),
+          ]
+        : modelText
 
       const messages = [
         {
@@ -404,56 +492,47 @@ class Agent {
           }),
         },
         ...this.history.get(chat),
-        {
-          role: 'user',
-          content: imageDataUrl
-            ? [
-                { type: 'text', text: modelText },
-                { type: 'image_url', image_url: { url: imageDataUrl } },
-              ]
-            : modelText,
-        },
+        { role: 'user', content: userContent },
       ]
 
       if (this.config.presence) {
-        try { await sock.sendPresenceUpdate('composing', chat) } catch (_) {}
+        try { await targetSock.sendPresenceUpdate('composing', chat) } catch (_) {}
       }
-      let reply
       try {
-        reply = await this.chatCompletion(messages)
+        let reply = await this.chatCompletion(messages)
+
+        const stickerAsk = parseStickerToken(reply)
+        if (stickerAsk && this.config.stickers.enabled && this.stickers) {
+          if (this.stickers.count() > 0) {
+            const sent = await this.stickers.send(targetSock, chat, stickerAsk.query, targetRaw)
+            if (sent) {
+              this.history.append(chat, 'user', historyText)
+              this.history.append(chat, 'assistant', '[sent a sticker]')
+              this.log(`[ai] sent a sticker in ${isGroup ? 'group' : 'dm'}`)
+              return
+            }
+            reply = "I couldn't send a sticker right now."
+          } else {
+            reply = "I don't have any stickers saved yet."
+          }
+        }
+
+        const text = String(reply || '').trim()
+        if (!text) return
+
+        const parts = await this.sendReply(targetSock, chat, text, targetRaw)
+        this.history.append(chat, 'user', historyText)
+        this.history.append(chat, 'assistant', text.slice(0, 4000))
+        this.log(`[ai] replied in ${isGroup ? 'group' : 'dm'} (${text.length} chars${parts > 1 ? `, ${parts} parts` : ''})`)
       } finally {
         if (this.config.presence) {
-          try { await sock.sendPresenceUpdate('paused', chat) } catch (_) {}
+          try { await targetSock.sendPresenceUpdate('paused', chat) } catch (_) {}
         }
       }
-
-      const stickerAsk = parseStickerToken(reply)
-      if (stickerAsk && this.config.stickers.enabled && this.stickers) {
-        if (this.stickers.count() > 0) {
-          const sent = await this.stickers.send(sock, chat, stickerAsk.query, raw)
-          if (sent) {
-            this.history.append(chat, 'user', historyText)
-            this.history.append(chat, 'assistant', '[sent a sticker]')
-            this.log(`[ai] sent a sticker in ${isGroup ? 'group' : 'dm'}`)
-            return
-          }
-          reply = "I couldn't send a sticker right now."
-        } else {
-          reply = "I don't have any stickers saved yet."
-        }
-      }
-
-      const text = String(reply || '').trim()
-      if (!text) return
-
-      await sendText(sock, chat, text, raw)
-      this.history.append(chat, 'user', historyText)
-      this.history.append(chat, 'assistant', text.slice(0, 4000))
-      this.log(`[ai] replied in ${isGroup ? 'group' : 'dm'} (${text.length} chars)`)
     } catch (err) {
       this.log(`[ai] failed: ${(err && err.message) || err}`)
       try {
-        await sendText(sock, chat, "I'm having trouble thinking right now — please try again in a moment.", raw)
+        await sendText(targetSock, chat, "I'm having trouble thinking right now — please try again in a moment.", targetRaw)
       } catch (_) {}
     }
   }
@@ -491,6 +570,8 @@ class Agent {
     if (extracted.isGroup && this.config.groups.mode !== 'all' && !isAddressedToBot(sock, extracted)) {
       return
     }
+
+    if (this.enqueue(extracted, sock, raw)) return
 
     if (!this.allowRate(extracted.chat)) {
       this.noticeRateLimit(extracted, sock, raw)

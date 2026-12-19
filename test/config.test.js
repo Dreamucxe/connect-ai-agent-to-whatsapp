@@ -29,7 +29,11 @@ test('defaults are safe: owner-only, mention-only groups, no presence', () => {
   const config = buildConfig({})
   assert.equal(config.access.mode, 'owner')
   assert.equal(config.groups.mode, 'mention')
-  assert.equal(config.presence, false)
+  assert.equal(config.presence, true)
+  assert.equal(config.burst.waitMs, 2500)
+  assert.equal(config.burst.maxWaitMs, 8000)
+  assert.equal(config.split.enabled, true)
+  assert.equal(config.split.maxChars, 400)
   assert.equal(config.vision, true)
   assert.equal(config.voice.enabled, true)
   assert.equal(config.stickers.enabled, true)
@@ -85,8 +89,8 @@ test('invalid access mode and group mode are rejected', () => {
   assert.ok(errors.some((error) => /AI_GROUP_MODE/.test(error)))
 })
 
-test('presence is off unless SEND_PRESENCE is enabled', () => {
-  assert.equal(buildConfig({}).presence, false)
+test('auto typing is on by default and SEND_PRESENCE=off disables it', () => {
+  assert.equal(buildConfig({}).presence, true)
   assert.equal(buildConfig({ SEND_PRESENCE: 'off' }).presence, false)
   assert.equal(buildConfig({ SEND_PRESENCE: 'on' }).presence, true)
 })
@@ -137,4 +141,17 @@ test('connect page, auto-pair, snapshots and watchdog have safe defaults', () =>
   assert.equal(custom.snapshots.enabled, false)
   assert.equal(custom.snapshots.intervalMs, 600000)
   assert.equal(custom.watchdog.enabled, false)
+
+  const behavior = buildConfig({
+    SEND_PRESENCE: 'off',
+    BURST_WAIT_MS: '0',
+    BURST_MAX_WAIT_MS: '5000',
+    SPLIT_REPLIES: 'off',
+    SPLIT_MAX_CHARS: '250',
+  })
+  assert.equal(behavior.presence, false)
+  assert.equal(behavior.burst.waitMs, 0)
+  assert.equal(behavior.burst.maxWaitMs, 5000)
+  assert.equal(behavior.split.enabled, false)
+  assert.equal(behavior.split.maxChars, 250)
 })

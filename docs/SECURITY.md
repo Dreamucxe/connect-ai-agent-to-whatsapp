@@ -135,7 +135,7 @@ Or remove `data/` entirely to unlink and forget everything, then remove the link
 - [ ] `AI_GROUP_ALLOWLIST` or `AI_GROUP_MODE=mention` is appropriate for your groups.
 - [ ] Provider billing limits/alerts are configured.
 - [ ] `data/` is on a persistent volume with restricted permissions and backed up privately (or intentionally not backed up).
-- [ ] `SEND_PRESENCE=off` unless you want typing indicators (recording is never sent).
+- [ ] Auto typing is on by default (`SEND_PRESENCE=off` to disable); `recording` is never sent.
 - [ ] `PAIRING_NUMBER` is removed after linking.
 - [ ] One instance is running.
 - [ ] `/status` shows `connected: true`; logs show no repeated reconnect or auth errors.
