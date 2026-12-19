@@ -40,9 +40,9 @@ Another process is using the port. Set another `PORT` or `PORT=0` to disable the
 - If the socket is already registered, no code is issued; delete `PAIRING_NUMBER` from `.env` and restart.
 - Once linked, remove `PAIRING_NUMBER` so future restarts behave normally.
 
-### `[whatsapp] This WhatsApp session was logged out. Delete data/auth and pair again.` (401)
+### `[whatsapp] this WhatsApp session was logged out. Pair again from the Connect page or with PAIRING_NUMBER.` (401)
 
-The linked device was removed or the session was invalidated. Stop the bot, delete `data/auth/` (or the whole `data` volume only if you accept losing history/stickers), then start again and scan/pair. Check the phone's linked devices list for unexpected removals.
+The linked device was removed or the session was invalidated. With `AUTO_PAIR` on (default), a fresh pairing code for the saved number is generated automatically and shown on `/connect` (when `CONNECT_PIN` is set) and in the logs. Otherwise set `PAIRING_NUMBER`, restart, or delete `data/auth/` and start again. Enter the code on the phone under **Linked devices → Link with phone number**. Check the phone's linked devices list for unexpected removals.
 
 ### `[whatsapp] Another session replaced this connection` (440)
 

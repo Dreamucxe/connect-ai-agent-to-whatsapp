@@ -24,8 +24,8 @@ Copy `.env.example` to `.env` and edit it. The app loads `.env` with `dotenv`. V
 | `AGENT_NAME` | `Nova` | Name used in the default system prompt and `.help` text. |
 | `AGENT_SYSTEM` | built-in prompt | Replaces the persona paragraph of the system prompt. The built-in behaviour, formatting and media rules are still appended. |
 | `PREFIX` | `.` | Prefix for local commands (`.help`, `.reset`, ...). Set another character if you prefer. |
-| `DATA_DIR` | `./data` | Folder for `auth/`, `history.json`, `stickers/`. Relative paths resolve from the project root. |
-| `PORT` | `3000` | Port for the tiny health server (`/health`, `/status`). Set `0` to disable it. Hosts like Render inject `PORT`. |
+| `DATA_DIR` | `./data` | Folder for `auth/`, `history.json`, `stickers/`, `session.tgz`. Relative paths resolve from the project root. |
+| `PORT` | `3000` | Port for the HTTP server (`/health`, `/status`, `/connect`). Set `0` to disable it. Hosts like Render inject `PORT`. |
 
 ### Provider tuning
 
@@ -108,8 +108,18 @@ History contains the last `HISTORY_LIMIT` messages of addressed turns. `.reset` 
 |---|---|---|
 | `PAIRING_NUMBER` | — | The WhatsApp number to link when using an 8-character pairing code instead of a QR code. Remove it after linking. |
 | `SEND_PRESENCE` | `off` | When off, no `composing` or `recording` presence is ever sent. When on, the bot sends `composing` while generating and `paused` afterwards. `recording` is never sent. |
+| `CONNECT_PIN` | — | PIN for the `/connect` page. Leave empty to disable the page. Use a non-guessable PIN and HTTPS in production. |
+| `PAIR_NUMBERS` | `OWNER_NUMBER` | Comma-separated numbers allowed to be paired from the Connect page. |
+| `AUTO_PAIR` | `on` | Generate a fresh pairing code automatically when WhatsApp logs the device out (401). The code appears on `/connect` and in the logs. `off` disables it. |
+| `SESSION_SNAPSHOT` | `on` | Save `data/session.tgz` only while connected and restore it on startup if `data/auth/` is missing. |
+| `SESSION_SNAPSHOT_MS` | `900000` | Minimum interval between session snapshots while connected (60000–86400000 ms). |
+| `SOCKET_WATCHDOG` | `on` | Replace a socket that stays down too long even if no close event arrived. |
+| `SOCKET_DOWN_RESTART_MS` | `120000` | Watchdog threshold for a normal disconnect (15000–3600000 ms). |
+| `CONFLICT_RESTART_MS` | `15000` | Watchdog threshold for a conflict (`440`) (5000–600000 ms). |
 
-The session is stored in `data/auth/`. A fatal disconnect (logged out, bad session, forbidden, connection replaced, multi-device mismatch) stops reconnecting and logs what to do. Other disconnects reconnect with backoff (up to 30 seconds).
+The session is stored in `data/auth/`. Confusing/conflicting closes (`440`, or a 401 whose message says "conflict") are treated as retryable and reconnect with backoff (up to 30 seconds); the watchdog forces a fresh socket if one stays down longer. A real logout (`401`) stops reconnecting and, with `AUTO_PAIR=on`, creates a new pairing code for the saved number (last linked credentials, then `PAIRING_NUMBER`, then the first allowed number). Other fatal disconnects (bad session, forbidden, multi-device mismatch) stop the process and log what to do.
+
+`GET /status` exposes the connection state, pairing status (without code or phone), snapshot status and the original counters. The pairing code, phone number and account are only returned from the authenticated `GET /connect/api/status` route.
 
 ---
 

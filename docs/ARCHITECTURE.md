@@ -78,9 +78,13 @@ This page explains how a WhatsApp message becomes an AI reply, what each source 
 
 | File | Responsibility | Key exports |
 |---|---|---|
-| `src/index.js` | Startup: load `.env`, validate config, open stores, start health server and socket manager, handle signals and fatal disconnects. | — |
+| `src/index.js` | Startup: load `.env`, validate config, restore session snapshot, open stores, start HTTP server (`/health`, `/status`, `/connect`) and socket manager, wire auto-pairing, handle signals and fatal disconnects. | — |
 | `src/config.js` | Parse environment variables into a config object, validate it, normalize phone numbers, produce a startup summary without secrets. | `buildConfig`, `validateConfig`, `summaryLines`, `normalizeNumber`, `isLocalUrl` |
-| `src/whatsapp.js` | Own the Baileys socket and reconnect loop, print QR/pairing callbacks, normalize messages, detect mentions, send chunked text, download media. | `createSocketManager`, `extractMessage`, `identitiesOf`, `isAddressedToBot`, `chunkText`, `sendText`, `downloadMedia` |
+| `src/whatsapp.js` | Own the single Baileys socket and reconnect loop, detach and terminate superseded sockets, treat conflicts (440) as retryable, run the watchdog, print QR/pairing callbacks, normalize messages, detect mentions, send chunked text, download media. | `createSocketManager`, `extractMessage`, `identitiesOf`, `isAddressedToBot`, `chunkText`, `sendText`, `downloadMedia` |
+| `src/connectionState.js` | Single shared connection state: connecting, open, close diagnostics, conflict count, logout flag, computed state name and down time. | `markConnecting`, `markOpen`, `markClose`, `status`, `reset` |
+| `src/sessionSnapshot.js` | Snapshot `data/auth/` to `data/session.tgz` only while connected, validate archives with `tar -tzf`, restore on startup when `data/auth/` is missing, reject corrupt archives. | `configure`, `saveSnapshot`, `scheduleSnapshot`, `restoreSession`, `status` |
+| `src/pairing.js` | Runtime pairing job: temp auth dir, pairing code request, 515 retry, atomic replacement of `data/auth/` on link, auto-pair on logout for the saved number, rate limit (3 starts per 10 min). | `configure`, `startPairing`, `handleConnectionLost`, `noteConnectionOpen`, `statusPayload` |
+| `src/connectPage.js` | PIN-protected `/connect` page and JSON API: signed cookie sessions, CSRF checks, login rate limiting, live status polling, pairing and reconnect actions. | `createConnectPage`, `connectPageHtml`, `loginPage` |
 | `src/agent.js` | Message pipeline, prompts, provider requests and retries, commands, rate limits, sticker token handling, history appends. | `Agent`, `buildSystemPrompt`, `parseStickerToken`, `ProviderError` |
 | `src/transcribe.js` | Voice-note download, multipart transcription request, primary/fallback model with cooldowns, transcript and media caches, in-flight dedupe, failure notes. | `transcribeFor`, `transcribeBuffer`, `audioInfo`, `remember`, `enabled` |
 | `src/memory.js` | Per-chat history store with trimming, debounced atomic writes and corrupt-file tolerance. | `HistoryStore` |
@@ -92,7 +96,10 @@ Logs go to stdout. Useful filters:
 
 | Prefix | Source |
 |---|---|
-| `[whatsapp]` | Connection, QR/pairing, disconnects, message handler failures |
+| `[whatsapp]` | Connection, QR/pairing, conflicts, watchdog, message handler failures |
+| `[pair]` | Pairing job status, auto-pairing on logout |
+| `[session]` | Snapshot saved/restored/ignored |
+| `[connect]` | Failed PIN attempts on the Connect page |
 | `[ai]` | Model failures, replies sent, image download failures |
 | `[voice]` | Transcription attempts, failures, cooldowns |
 | `[stickers]` | Library load/save/tagging/sending problems |
@@ -104,13 +111,14 @@ Logs go to stdout. Useful filters:
 ```
 data/
 ├── auth/                  Baileys multi-file auth state (creds + signal keys)
+├── session.tgz            validated snapshot of data/auth/ (saved while connected)
 ├── history.json           { version, updatedAt, chats: { [jid]: [{role, content, at}] } }
 └── stickers/
     ├── index.json         { version, stickers: [{id, file, bytes, addedAt, source, tags}] }
     └── <id>.webp          raw WebP sticker bytes, id = first 16 hex chars of SHA-1
 ```
 
-- `data/auth/` is written by Baileys; losing it means re-linking.
+- `data/auth/` is written by Baileys; losing it means re-linking. `data/session.tgz` is restored in its place on startup when the folder is missing.
 - `history.json` stores only roles `user` and `assistant`. Each entry is capped at 4000 characters and each chat at `HISTORY_LIMIT` entries.
 - Sticker files are deduplicated by content hash, pruned oldest-first past `STICKER_MAX`. Index updates use atomic writes too.
 

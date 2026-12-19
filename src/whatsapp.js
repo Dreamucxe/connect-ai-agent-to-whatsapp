@@ -18,6 +18,8 @@ const {
   downloadContentFromMessage,
 } = require('@whiskeysockets/baileys')
 
+const connectionState = require('./connectionState')
+
 const MAX_MEDIA_BYTES = 16 * 1024 * 1024
 
 const HANDLED_TYPES = new Set([
@@ -222,13 +224,22 @@ async function downloadMedia(content, type, { maxBytes = MAX_MEDIA_BYTES } = {})
 const FATAL_CODES = new Set([
   DisconnectReason.loggedOut,
   DisconnectReason.forbidden,
-  DisconnectReason.connectionReplaced,
   DisconnectReason.badSession,
   DisconnectReason.multideviceMismatch,
 ])
 
+function withTimeout(promise, ms) {
+  let timer
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(resolve, ms)
+  })
+  return Promise.race([Promise.resolve(promise).catch(() => {}), timeout]).finally(() => clearTimeout(timer))
+}
+
 /**
  * Owns the Baileys socket, authentication, QR/pairing output and reconnects.
+ * Only one socket exists per process: superseded sockets are detached, ended
+ * and terminated so WhatsApp does not report a "conflict" between two copies.
  */
 function createSocketManager({
   config,
@@ -237,16 +248,54 @@ function createSocketManager({
   onQr,
   onPairingCode,
   onFatal,
+  onLoggedOut,
+  onClose,
+  isPairing = () => false,
   log = console.log,
 }) {
   const authDir = path.join(config.dataDir, 'auth')
   const logger = pino({ level: 'silent' })
   let sock = null
   let running = false
+  let stopped = false
   let connecting = false
   let attempts = 0
   let reconnectTimer = null
+  let watchdogTimer = null
   let pairingRequested = false
+  let lastCloseAt = 0
+  let lastCloseCode = 0
+  let lastCloseConflict = false
+  const supersededSockets = new WeakSet()
+
+  function isStale(socket) {
+    if (socket !== sock) return true
+    return supersededSockets.has(socket)
+  }
+
+  async function closeSocket(socket, reason) {
+    if (!socket) return
+    try { supersededSockets.add(socket) } catch (_) {}
+    try {
+      if (socket.ev && typeof socket.ev.removeAllListeners === 'function') {
+        socket.ev.removeAllListeners()
+      }
+    } catch (_) {}
+    try {
+      if (typeof socket.end === 'function') {
+        await withTimeout(socket.end(new Error(reason)), 1500)
+      }
+    } catch (_) {}
+    try {
+      const ws = socket.ws
+      if (ws && ws.socket && typeof ws.socket.terminate === 'function' && !ws.isClosed) {
+        ws.socket.terminate()
+      } else if (ws && typeof ws.close === 'function' && !ws.isClosed) {
+        const closed = ws.close()
+        if (closed && typeof closed.catch === 'function') closed.catch(() => {})
+      }
+    } catch (_) {}
+  }
 
   function scheduleReconnect() {
     if (!running || reconnectTimer) return
@@ -262,20 +311,29 @@ function createSocketManager({
 
   async function connect() {
     if (!running || connecting) return
+    if (isPairing()) {
+      scheduleReconnect()
+      return
+    }
     connecting = true
     try {
       await fs.promises.mkdir(config.dataDir, { recursive: true })
+      if (sock) {
+        const previous = sock
+        sock = null
+        await closeSocket(previous, 'replacing socket')
+      }
       const { state, saveCreds } = await useMultiFileAuthState(authDir)
-
       let version
       try {
         version = (await fetchLatestBaileysVersion()).version
       } catch (_) {
         // Offline or blocked version lookup: Baileys falls back to its bundled version.
       }
-
-      if (sock && sock.ev && typeof sock.ev.removeAllListeners === 'function') {
-        sock.ev.removeAllListeners()
+      if (!running) return
+      if (isPairing()) {
+        scheduleReconnect()
+        return
       }
 
       const socket = makeWASocket({
@@ -292,20 +350,27 @@ function createSocketManager({
         generateHighQualityLinkPreview: false,
       })
       sock = socket
+      connectionState.markConnecting((state.creds.me && state.creds.me.id) || null)
 
       socket.ev.on('creds.update', saveCreds)
 
       socket.ev.on('connection.update', (update) => {
-        if (socket !== sock) return
+        if (isStale(socket)) return
         const { connection, lastDisconnect, qr } = update || {}
+
+        if (connection === 'connecting') {
+          connectionState.markConnecting((socket.user && socket.user.id) || null)
+        }
 
         if (qr) {
           attempts = 0
+          if (isPairing()) return
           if (config.whatsapp.pairingNumber) {
             if (!state.creds.registered && !pairingRequested) {
               pairingRequested = true
               socket.requestPairingCode(config.whatsapp.pairingNumber)
                 .then((code) => {
+                  if (isStale(socket)) return
                   if (onPairingCode) onPairingCode(code, config.whatsapp.pairingNumber)
                 })
                 .catch((err) => {
@@ -321,6 +386,7 @@ function createSocketManager({
         if (connection === 'open') {
           attempts = 0
           pairingRequested = false
+          connectionState.markOpen((socket.user && socket.user.id) || (state.creds.me && state.creds.me.id) || null)
           log(`[whatsapp] connected as ${(socket.user && socket.user.id) || 'unknown'}`)
           if (onOpen) onOpen(socket)
         }
@@ -328,27 +394,57 @@ function createSocketManager({
         if (connection === 'close') {
           if (!running) return
           const error = lastDisconnect && lastDisconnect.error
-          const statusCode = error && error.output && error.output.statusCode
+          let statusCode = Number(error && error.output && error.output.statusCode) || 0
           const reason = String((error && error.message) || '').slice(0, 160)
+          const conflict = statusCode === 440 || /conflict/i.test(reason)
+          // WhatsApp sometimes wraps a conflict stream error in 401. Treat it
+          // as the retryable 440 instead of a real logout.
+          if (conflict && statusCode === 401) statusCode = 440
+          const errorText = conflict
+            ? `Stream Errored (conflict)${reason && !/conflict/i.test(reason) ? `: ${reason}` : ''}`
+            : reason
+          connectionState.markClose({ statusCode, error: errorText })
+          lastCloseAt = Date.now()
+          lastCloseCode = statusCode
+          lastCloseConflict = conflict
+
+          if (conflict) {
+            log(`[whatsapp] connection conflict (${statusCode}); reconnecting`)
+            pairingRequested = false
+            if (onClose) onClose({ statusCode, error: errorText, conflict: true })
+            scheduleReconnect()
+            return
+          }
+
           if (FATAL_CODES.has(statusCode)) {
+            pairingRequested = false
+            if (statusCode === DisconnectReason.loggedOut) {
+              running = false
+              log('[whatsapp] this WhatsApp session was logged out. Pair again from the Connect page or with PAIRING_NUMBER.')
+              if (onClose) onClose({ statusCode, error: errorText, conflict: false })
+              if (onLoggedOut) onLoggedOut({ statusCode, error: errorText })
+              return
+            }
             running = false
             const messages = {
-              [DisconnectReason.loggedOut]: 'This WhatsApp session was logged out. Delete data/auth and pair again.',
               [DisconnectReason.forbidden]: 'WhatsApp rejected this connection (403).',
-              [DisconnectReason.connectionReplaced]: 'Another session replaced this connection. Only run one instance per WhatsApp number.',
               [DisconnectReason.badSession]: 'The saved session is invalid. Delete data/auth and pair again.',
               [DisconnectReason.multideviceMismatch]: 'Multi-device mismatch. Delete data/auth and pair again.',
             }
             log(`[whatsapp] ${messages[statusCode] || `fatal close (${statusCode})`}`)
+            if (onClose) onClose({ statusCode, error: errorText, conflict: false })
             if (onFatal) onFatal(new Error(messages[statusCode] || `fatal close ${statusCode}`))
             return
           }
+
           log(`[whatsapp] connection closed (${statusCode || 'unknown'}${reason ? `: ${reason}` : ''})`)
+          if (onClose) onClose({ statusCode, error: errorText, conflict: false })
           scheduleReconnect()
         }
       })
 
       socket.ev.on('messages.upsert', (upsert) => {
+        if (isStale(socket)) return
         if (!upsert || upsert.type !== 'notify') return
         for (const raw of upsert.messages || []) {
           if (!raw || !raw.message) continue
@@ -365,32 +461,143 @@ function createSocketManager({
     }
   }
 
+  function startWatchdog() {
+    if (watchdogTimer) return
+    if (config.watchdog && config.watchdog.enabled === false) return
+    const downMs = Math.max(15_000, Number(config.watchdog && config.watchdog.downMs) || 120_000)
+    const conflictMs = Math.max(5_000, Number(config.watchdog && config.watchdog.conflictMs) || 15_000)
+    watchdogTimer = setInterval(() => {
+      if (!running || connecting || isPairing()) return
+      const st = connectionState.status()
+      const ws = sock && sock.ws
+      const open = Boolean(ws && ws.isOpen === true && ws.isClosed !== true)
+      if (open) return
+      if (lastCloseCode === 401 && !lastCloseConflict) return
+      if (st.loggedOut && !lastCloseConflict) return
+      const since = lastCloseAt || st.downSince || 0
+      if (!since) return
+      const downElapsed = Date.now() - since
+      const limit = lastCloseConflict ? conflictMs : downMs
+      if (downElapsed < limit) return
+      log(`[whatsapp] socket down ${Math.round(downElapsed / 1000)}s; forcing a fresh connection`)
+      reconnect('watchdog')
+    }, 15_000)
+    if (typeof watchdogTimer.unref === 'function') watchdogTimer.unref()
+  }
+
+  async function waitWhileConnecting(maxMs = 3000) {
+    const start = Date.now()
+    while (connecting && Date.now() - start < maxMs) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+  }
+
+  async function replaceSocket(reason) {
+    await waitWhileConnecting()
+    const current = sock
+    sock = null
+    if (current) await closeSocket(current, `whatsapp ${reason}`)
+    if (!running) return
+    if (isPairing()) {
+      scheduleReconnect()
+      return
+    }
+    attempts = 0
+    pairingRequested = false
+    connectionState.markConnecting()
+    connect().catch((err) => log('[whatsapp] reconnect failed:', err.message))
+  }
+
+  /**
+   * Close the current socket and open a fresh one. Logged-out sessions cannot
+   * reconnect without a new pair, so they are rejected instead.
+   */
+  function reconnect(reason = 'manual reconnect') {
+    if (isPairing()) {
+      return { ok: false, error: 'A pairing is in progress. Finish linking the device first.' }
+    }
+    const st = connectionState.status()
+    if (st.loggedOut) {
+      return { ok: false, error: 'This session is logged out. Generate a new pairing code on the Connect page.' }
+    }
+    if (stopped) {
+      return { ok: false, error: 'The WhatsApp connection is stopped.' }
+    }
+    if (!running) {
+      // Allow a manual reconnect after a fatal close; pairing finish uses start().
+      running = true
+      startWatchdog()
+    }
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
+    log(`[whatsapp] ${reason}: replacing socket`)
+    replaceSocket(reason).catch((err) => log(`[whatsapp] ${reason} failed: ${err.message}`))
+    return { ok: true, message: 'Closing the current socket so the bot reconnects.' }
+  }
+
   return {
     start() {
+      stopped = false
       if (running) return
       running = true
+      attempts = 0
+      pairingRequested = false
+      startWatchdog()
       connect().catch((err) => log(`[whatsapp] start failed: ${err.message}`))
     },
     async stop() {
+      stopped = true
       running = false
       if (reconnectTimer) {
         clearTimeout(reconnectTimer)
         reconnectTimer = null
       }
-      const socket = sock
-      sock = null
-      if (socket) {
-        try {
-          if (socket.ev && typeof socket.ev.removeAllListeners === 'function') socket.ev.removeAllListeners()
-          await socket.end()
-        } catch (_) {}
+      if (watchdogTimer) {
+        clearInterval(watchdogTimer)
+        watchdogTimer = null
       }
+      const current = sock
+      sock = null
+      if (current) await closeSocket(current, 'whatsapp shutdown')
     },
+    reconnect,
     getSocket() {
       return sock
     },
+    getStatus(now = Date.now()) {
+      const st = connectionState.status(now)
+      const ws = sock && sock.ws
+      const liveOpen = Boolean(ws && ws.isOpen === true && ws.isClosed !== true)
+      const next = { ...st, lastClose: st.lastClose ? { ...st.lastClose } : null }
+      if (liveOpen) {
+        return {
+          ...next,
+          open: true,
+          connecting: false,
+          closed: false,
+          loggedOut: false,
+          state: 'connected',
+          downSince: null,
+          downSeconds: 0,
+          user: (sock.user && sock.user.id) || next.user,
+        }
+      }
+      if (next.open && !liveOpen) {
+        next.open = false
+        next.closed = true
+        next.state = next.loggedOut ? 'logged_out' : 'disconnected'
+        if (!next.downSince) next.downSince = now
+        next.downSeconds = next.downSince
+          ? Math.max(0, Math.round((now - next.downSince) / 1000))
+          : 0
+      }
+      return next
+    },
     isConnected() {
-      return Boolean(sock && sock.user && sock.ws && sock.ws.isOpen)
+      const ws = sock && sock.ws
+      return Boolean(ws && ws.isOpen === true && ws.isClosed !== true && sock.user)
     },
   }
 }

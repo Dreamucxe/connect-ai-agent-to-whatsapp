@@ -2,7 +2,7 @@
 
 A small, self-hosted bridge that connects **any OpenAI-compatible AI model** to a WhatsApp account you control. It answers direct messages, understands voice notes and images, remembers each chat, keeps a shared sticker library, and works in group chats when someone tags or replies to it.
 
-No vendor lock-in, no database, no web dashboard to maintain: one Node.js process, a `.env` file, and a folder for its data.
+No vendor lock-in, no database: one Node.js process, a `.env` file, a folder for its data, and an optional PIN-protected Connect page for pairing without the terminal.
 
 > **Use a dedicated WhatsApp number if you can.** This project uses Baileys, an unofficial WhatsApp Web client. Automated use can get a number banned, and WhatsApp's Terms of Service do not formally support unofficial clients. See [Security](docs/SECURITY.md).
 
@@ -20,6 +20,10 @@ No vendor lock-in, no database, no web dashboard to maintain: one Node.js proces
 | **Groups** | Replies when mentioned or quoted (default), or to every message with `AI_GROUP_MODE=all`. Optional group allowlist. |
 | **Access control** | `owner`, `allowlist` or `all` access modes, plus per-chat rate limiting. |
 | **Quiet by default** | No typing or recording indicators are sent. `SEND_PRESENCE=on` enables only `composing` / `paused`. |
+| **Connect page** | Optional PIN-protected `/connect` page shows live connection state, generates pairing codes and reconnects — no terminal or log access needed. |
+| **Auto-pair on logout** | When WhatsApp logs the device out, a fresh pairing code for the saved number is created automatically and shown on the Connect page. |
+| **Reliable reconnects** | One socket per process, stale-event guards, conflict (`440`) retry handling, a socket watchdog and graceful shutdown. |
+| **Session snapshots** | `data/session.tgz` is saved only while connected and validated before restoring, so a restart does not lose a working session. |
 | **Deploy anywhere** | Long-running Node process with a tiny health server (`/health`, `/status`). Dockerfile and Render Blueprint included. |
 
 ## Quick start
@@ -63,6 +67,18 @@ The full walkthrough is in **[docs/SETUP.md](docs/SETUP.md)**.
 ### Pairing code instead of QR
 
 Put `PAIRING_NUMBER=2348012345678` (the WhatsApp number to link) in `.env`, run `npm start`, and read the 8-character code in the terminal. On the phone choose **Linked devices → Link with phone number** and enter it. Remove `PAIRING_NUMBER` once linked.
+
+### Connect page (recommended for servers)
+
+Set `CONNECT_PIN` to any secret PIN you choose and open `https://YOUR-SERVICE/connect`:
+
+```dotenv
+CONNECT_PIN=4821
+```
+
+The page shows live connection state (connected, logged out, conflict, last close), lets you generate a pairing code for the saved or another allowed number, and has a Reconnect button. If WhatsApp logs the device out, a fresh code is generated automatically and shown on the page. `PAIR_NUMBERS` limits which numbers may be paired (defaults to `OWNER_NUMBER`); `AUTO_PAIR=off` disables automatic codes.
+
+The PIN is exchanged for a signed `HttpOnly` cookie and every action is CSRF-protected. Keep the page behind HTTPS (Render and Railway provide it).
 
 ## Supported providers
 
@@ -120,7 +136,11 @@ Read **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for module-by-module detai
 ├── src/
 │   ├── index.js        entry point: config check, health server, socket and shutdown
 │   ├── config.js       environment parsing and validation
-│   ├── whatsapp.js     Baileys socket, QR/pairing, message normalization, sending
+│   ├── whatsapp.js     Baileys socket, QR/pairing, reconnects, normalization, sending
+│   ├── connectionState.js  connection lifecycle and diagnostics
+│   ├── pairing.js      runtime pairing codes and auto-pair on logout
+│   ├── connectPage.js  PIN-protected /connect page and JSON API
+│   ├── sessionSnapshot.js  validated session snapshots (data/session.tgz)
 │   ├── agent.js        prompts, provider calls, commands, rate limits, history
 │   ├── transcribe.js   voice-note speech-to-text with fallback and caching
 │   ├── memory.js       JSON conversation history
@@ -146,7 +166,7 @@ Read **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for module-by-module detai
 npm test
 ```
 
-The test suite runs fully offline: provider calls are mocked, WhatsApp media downloads are stubbed, and history/stickers use temporary directories. It covers configuration validation, message parsing, group addressing, provider error handling, voice-note fallback, sticker selection and history persistence.
+The test suite runs fully offline: provider calls are mocked, WhatsApp media downloads are stubbed, and history/stickers use temporary directories. It covers configuration validation, message parsing, group addressing, provider error handling, voice-note fallback, sticker selection, history persistence, connection state, session snapshots, pairing validation and the Connect page (PIN, cookie, CSRF).
 
 You can also try the agent without WhatsApp or an API key:
 
@@ -168,7 +188,8 @@ The process needs a **persistent disk** for `data/` (WhatsApp session, history, 
 
 ## Security and privacy
 
-- `data/auth/` contains the WhatsApp session credentials. Treat it like a password: never commit or share it.
+- `data/auth/` contains the WhatsApp session credentials. Treat it like a password: never commit or share it. `data/session.tgz` is a snapshot of the same credentials.
+- Set `CONNECT_PIN` before exposing the `/connect` page. Without it the page is disabled; with it, use HTTPS and a non-guessable PIN. Failed PIN attempts are rate limited.
 - `.env` holds API keys. Never commit it. If a key leaks, rotate it.
 - `.gitignore` excludes `.env`, `data/`, `node_modules/` and session archives. Check `git status` before pushing.
 - Messages are processed locally and then sent to your chosen AI provider. End-to-end encryption ends at this bridge.

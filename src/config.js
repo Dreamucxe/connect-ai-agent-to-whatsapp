@@ -132,6 +132,23 @@ function buildConfig(source = process.env) {
     whatsapp: {
       pairingNumber: normalize(envText(source, 'PAIRING_NUMBER', '')),
     },
+
+    connect: {
+      pin: envText(source, 'CONNECT_PIN', ''),
+      numbers: numbers('PAIR_NUMBERS'),
+      autoPair: envBool(source, 'AUTO_PAIR', true),
+    },
+
+    snapshots: {
+      enabled: envBool(source, 'SESSION_SNAPSHOT', true),
+      intervalMs: envInt(source, 'SESSION_SNAPSHOT_MS', 15 * 60 * 1000, 60 * 1000, 24 * 60 * 60 * 1000),
+    },
+
+    watchdog: {
+      enabled: envBool(source, 'SOCKET_WATCHDOG', true),
+      downMs: envInt(source, 'SOCKET_DOWN_RESTART_MS', 120_000, 15_000, 3_600_000),
+      conflictMs: envInt(source, 'CONFLICT_RESTART_MS', 15_000, 5000, 600_000),
+    },
   }
 }
 
@@ -172,6 +189,8 @@ function summaryLines(config) {
     `groups     ${config.groups.enabled ? config.groups.mode : 'off'}`,
     `stickers   ${config.stickers.enabled ? `on (max ${config.stickers.max})` : 'off'}`,
     `presence   ${config.presence ? 'typing indicator on' : 'off (no typing/recording indicators)'}`,
+    `connect    ${config.connect.pin ? `page on (/connect), auto-pair ${config.connect.autoPair ? 'on' : 'off'}` : 'page off (set CONNECT_PIN to enable)'}`,
+    `snapshots  ${config.snapshots.enabled ? `on (every ${Math.round(config.snapshots.intervalMs / 60000)} min while connected)` : 'off'}`,
     `data dir   ${config.dataDir}`,
   ]
   return lines

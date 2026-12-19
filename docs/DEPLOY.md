@@ -8,7 +8,8 @@ The bot is a single long-running Node.js process. Two things matter in productio
 The process exposes a small HTTP server for platform health checks:
 
 - `GET /health` → `{"ok":true}` (also `GET /`)
-- `GET /status` → connection state, uptime, chat count, sticker count, stopped flag (no phone numbers or message content)
+- `GET /status` → connection state, uptime, chat count, sticker count, stopped flag, pairing status (no pairing code, phone numbers or message content)
+- `GET /connect` → optional PIN-protected page for live status, pairing codes and reconnect (enabled by `CONNECT_PIN`)
 
 Set `PORT=0` to turn the HTTP server off.
 
@@ -18,6 +19,9 @@ On a laptop you can link locally, then copy the session to the server. On a serv
 
 - **QR code in logs:** start the deployed service and open its logs. The QR is printed as ASCII art. Scan it with **WhatsApp → Linked devices → Link a device**.
 - **Pairing code (recommended for remote servers):** set `PAIRING_NUMBER` to the WhatsApp number being linked, start the service, read `Pairing code for +...: ABCD-EFGH` in the logs, then on the phone choose **Linked devices → Link with phone number**. Remove `PAIRING_NUMBER` afterwards.
+- **Connect page (best for Render/Railway and for re-linking later):** set `CONNECT_PIN` to a secret PIN, open `https://YOUR-SERVICE/connect`, enter the PIN, then tap **Get code for saved number** (or enter another allowed number). Enter the 8-character code on the phone. When the session logs out, a fresh code is generated on the page automatically. No redeploy is needed: the session is replaced in place and the socket reconnects.
+
+The page is protected by a signed `HttpOnly` cookie, CSRF tokens on every action and a login rate limit of 5 failed PINs per 10 minutes. Without `CONNECT_PIN` the route is disabled.
 
 ---
 
@@ -31,12 +35,12 @@ The repository contains `render.yaml`. It creates a web service with a persisten
    - `OWNER_NUMBER`
    - `AI_API_KEY`
    - `AI_BASE_URL` and `AI_MODEL` if you do not want the defaults
-4. Optionally add `PAIRING_NUMBER` for the first deploy, then remove it.
-5. Open **Logs** to see the QR or pairing code, link the phone, and check `https://YOUR-SERVICE.onrender.com/status`.
+4. Set `CONNECT_PIN` to a secret PIN (and optionally `PAIR_NUMBERS`). For the first link open `https://YOUR-SERVICE.onrender.com/connect`, unlock with the PIN and generate a pairing code. If you prefer the logs, add `PAIRING_NUMBER` for the first deploy, then remove it.
+5. Check `https://YOUR-SERVICE.onrender.com/status` for `connected: true` and the connection state.
 
 Notes:
 
-- **Free plan vs disk:** Render's free web services do not support persistent disks. Without one, the filesystem is wiped on each deploy/restart, so the WhatsApp session is lost and you must re-link every time. The blueprint uses `plan: starter` because it includes the disk. If you stay on the free plan, either re-link after restarts or use a VPS/Fly.io/Railway with a volume.
+- **Free plan vs disk:** Render's free web services do not support persistent disks. Without one, the filesystem is wiped on each deploy/restart, so the WhatsApp session is lost and you must re-link. The blueprint uses `plan: starter` because it includes the disk. If you stay on the free plan, keep `CONNECT_PIN` set: the Connect page lets you re-link with a code in seconds after a restart, and `AUTO_PAIR` shows a fresh code automatically when a wiped instance starts unpaired — or use a VPS/Fly.io/Railway with a volume.
 - The blueprint sets `buildCommand: npm ci` and `startCommand: npm start`, with health check path `/health`.
 - Keep the service at one instance. Do not enable autoscaling.
 

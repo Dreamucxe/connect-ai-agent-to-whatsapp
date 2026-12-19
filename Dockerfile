@@ -2,7 +2,7 @@ FROM node:22-slim
 
 # ca-certificates lets Node talk to HTTPS APIs and WhatsApp.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends ca-certificates \
+  && apt-get install -y --no-install-recommends ca-certificates tar \
   && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

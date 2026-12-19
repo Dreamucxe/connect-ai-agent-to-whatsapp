@@ -112,3 +112,29 @@ test('allowlist numbers are normalized and deduplicated', () => {
   })
   assert.deepEqual(config.access.allowed, ['2348099999999'])
 })
+
+test('connect page, auto-pair, snapshots and watchdog have safe defaults', () => {
+  const config = buildConfig({})
+  assert.equal(config.connect.pin, '')
+  assert.equal(config.connect.autoPair, true)
+  assert.deepEqual(config.connect.numbers, [])
+  assert.equal(config.snapshots.enabled, true)
+  assert.equal(config.snapshots.intervalMs, 15 * 60 * 1000)
+  assert.equal(config.watchdog.enabled, true)
+  assert.equal(config.whatsapp.pairingNumber, '')
+
+  const custom = buildConfig({
+    CONNECT_PIN: ' 4821 ',
+    PAIR_NUMBERS: '2348012345678, 2348098765432',
+    AUTO_PAIR: 'off',
+    SESSION_SNAPSHOT: 'off',
+    SESSION_SNAPSHOT_MS: '600000',
+    SOCKET_WATCHDOG: 'off',
+  })
+  assert.equal(custom.connect.pin, '4821')
+  assert.equal(custom.connect.autoPair, false)
+  assert.deepEqual(custom.connect.numbers, ['2348012345678', '2348098765432'])
+  assert.equal(custom.snapshots.enabled, false)
+  assert.equal(custom.snapshots.intervalMs, 600000)
+  assert.equal(custom.watchdog.enabled, false)
+})

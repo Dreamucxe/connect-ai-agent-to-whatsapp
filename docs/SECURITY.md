@@ -11,7 +11,7 @@ If you find a security issue in this code, please open a private report through 
 | File / data | Why it matters | What to do if it leaks |
 |---|---|---|
 | `.env` | Contains `AI_API_KEY` and possibly `AI_VOICE_API_KEY`. Anyone with a key can spend your credit. | Revoke the key in the provider dashboard, create a new one, update `.env`, redeploy. |
-| `data/auth/` | WhatsApp session credentials. Equivalent to being logged in to the linked WhatsApp account. | On the phone: **WhatsApp → Linked devices → remove the device**. Delete `data/auth/` and pair again. Check linked devices for anything you do not recognise. |
+| `data/auth/` and `data/session.tgz` | WhatsApp session credentials and their snapshot. Equivalent to being logged in to the linked WhatsApp account. | On the phone: **WhatsApp → Linked devices → remove the device**. Delete `data/auth/` and `data/session.tgz` and pair again. Check linked devices for anything you do not recognise. |
 | `data/history.json` | Plain-text conversation history for every chat the bot answered. | Delete the file, or `.reset` affected chats. |
 | `data/stickers/` | Stickers received in chats (images). Not credentials, but private content. | Delete the folder; stickers re-save from new messages. |
 | Terminal / platform logs | May contain message text only in provider errors, and your own startup summary. No keys are logged. | Review log access settings on your hosting platform. |
@@ -48,6 +48,17 @@ By default **only `OWNER_NUMBER`** may use the bot, and in groups it only answer
 - Set spending limits and usage alerts in your AI provider's dashboard. That is the strongest protection against a surprise bill.
 
 Owners cannot be "locked out" by another group member; group `.reset` only clears that group's history.
+
+## Connect page
+
+The optional `/connect` page can generate pairing codes and reconnect. It is disabled unless `CONNECT_PIN` is set.
+
+- The PIN is checked with a constant-time comparison of SHA-256 digests; 5 wrong attempts from one IP in 10 minutes get a 429 response.
+- A successful login sets a signed, `HttpOnly`, `SameSite=Lax` cookie for 12 hours (`Secure` behind HTTPS). The signing key is derived from the PIN, so changing the PIN invalidates every session.
+- Every state-changing request (`pair` and `reconnect`, plus logout) requires the per-session CSRF token.
+- `/connect/api/*` routes only accept the signed cookie; `GET /status` never includes the pairing code or phone number.
+- `PAIR_NUMBERS` (defaults to `OWNER_NUMBER`) limits which numbers can be paired.
+- Use HTTPS in production so the PIN, cookie and pairing code are not sent in clear text. On Render/Railway TLS is provided by the platform.
 
 ## Prompt injection and untrusted text
 
