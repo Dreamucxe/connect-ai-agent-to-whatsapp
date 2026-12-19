@@ -1,6 +1,6 @@
 # Connect an AI Agent to WhatsApp
 
-A small, self-hosted bridge that connects **any OpenAI-compatible AI model** to a WhatsApp account you control. It answers direct messages, understands voice notes and images, remembers each chat, keeps a shared sticker library, and works in group chats when someone tags or replies to it.
+A small, self-hosted bridge that connects **any OpenAI-compatible AI model** to a WhatsApp account you control. It answers direct messages, understands voice notes and images, sends real existing pictures from the web or a link when asked, remembers each chat, keeps a shared sticker library, and works in group chats when someone tags or replies to it.
 
 No vendor lock-in, no database: one Node.js process, a `.env` file, a folder for its data, and an optional PIN-protected Connect page for pairing without the terminal.
 
@@ -13,8 +13,9 @@ No vendor lock-in, no database: one Node.js process, a `.env` file, a folder for
 | | |
 |---|---|
 | **Any OpenAI-compatible provider** | OpenAI, Groq, OpenRouter, Together, Fireworks, Ollama, LM Studio, vLLM or your own gateway. Change `AI_BASE_URL` and `AI_MODEL`. |
-| **Voice notes → text** | Incoming voice notes are transcribed through an OpenAI-compatible `/audio/transcriptions` endpoint (e.g. Groq Whisper or OpenAI Whisper), with a fallback model and caching. The agent replies in text only, never with a voice note. |
+| **Voice notes → text** | Incoming voice notes are transcribed through an OpenAI-compatible `/audio/transcriptions` endpoint (e.g. Groq Whisper or OpenAI Whisper), with a fallback model and caching. The agent replies in text or with a real picture on request, never with a voice note. |
 | **Images** | Photos are sent to a vision-capable model for understanding. |
+| **Real pictures** | When asked for a picture, photo or diagram, the agent fetches a real existing image from Wikimedia Commons, Wikipedia, Openverse or a linked page, resizes it with sharp and sends it with a short source credit (`AI_IMAGE_FETCH`). |
 | **Persistent memory** | Per-chat conversation history is stored in `data/history.json`, with a configurable message limit and a `.reset` command. |
 | **Shared sticker library** | Incoming stickers are saved automatically, tagged by a vision model, and can be sent by the agent or with `.sticker [query]`. |
 | **Groups** | Replies when mentioned or quoted (default), or to every message with `AI_GROUP_MODE=all`. Optional group allowlist. |
@@ -61,6 +62,7 @@ Then message the WhatsApp number from your own phone:
 - Say `hi`
 - Send a voice note
 - Send a photo
+- Ask for a picture, e.g. `get me a picture of a lion` or reply `I want a picture from this` to a link
 - Send `.help`, `.ping` or `.id`
 - In a group, tag the bot (`@number`) or reply to one of its messages
 
@@ -108,6 +110,7 @@ Default prefix is `.` (change with `PREFIX`).
 | `.ping` | Check that the agent is awake |
 | `.id` | Show chat ID, your sender ID and the bot's ID (useful for allowlists) |
 | `.sticker [query]` | Send a sticker from the shared library, optionally matching a description |
+| `.image [query]` | Fetch and send a real picture from the web, or reply to a message/link with `.image` to use it as the topic (`.picture` also works) |
 | `.save` | Reply to a sticker to save it into the shared library |
 | `.stickers` | Show how many stickers are saved |
 
@@ -127,7 +130,7 @@ WhatsApp ──▶ Baileys socket ──▶ src/agent.js ──▶ provider /cha
                              └─ data/stickers/           WebP files + index.json
 ```
 
-Every message passes through a short pipeline: deduplicate → normalize → access check → auto-save stickers → local commands → group addressing → burst batching → rate limit → transcribe/vision → build prompt + history → call provider (with retries) → send reply (split into short texts, or a sticker) → save history. While the reply is being prepared the bot shows a typing indicator.
+Every message passes through a short pipeline: deduplicate → normalize → access check → auto-save stickers → local commands → group addressing → burst batching → rate limit → transcribe/vision → build prompt + history → call provider (with retries) → send reply (split into short texts, a sticker, or a real fetched picture) → save history. While the reply is being prepared the bot shows a typing indicator.
 
 Read **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for module-by-module details and how to extend it.
 
@@ -144,6 +147,7 @@ Read **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for module-by-module detai
 │   ├── connectPage.js  PIN-protected /connect page and JSON API
 │   ├── sessionSnapshot.js  validated session snapshots (data/session.tgz)
 │   ├── agent.js        prompts, provider calls, commands, rate limits, history
+│   ├── imageFetch.js   real picture search, link extraction, safe download and resize
 │   ├── transcribe.js   voice-note speech-to-text with fallback and caching
 │   ├── memory.js       JSON conversation history
 │   └── stickers.js     shared sticker library and vision tagging
@@ -168,7 +172,7 @@ Read **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** for module-by-module detai
 npm test
 ```
 
-The test suite runs fully offline: provider calls are mocked, WhatsApp media downloads are stubbed, and history/stickers use temporary directories. It covers configuration validation, message parsing, group addressing, provider error handling, voice-note fallback, sticker selection, history persistence, auto typing, burst batching, short-text splitting, connection state, session snapshots, pairing validation and the Connect page (PIN, cookie, CSRF).
+The test suite runs fully offline: provider calls are mocked, WhatsApp media downloads are stubbed, and history/stickers use temporary directories. It covers configuration validation, message parsing, group addressing, provider error handling, voice-note fallback, real picture search and sending, sticker selection, history persistence, auto typing, burst batching, short-text splitting, connection state, session snapshots, pairing validation and the Connect page (PIN, cookie, CSRF).
 
 You can also try the agent without WhatsApp or an API key:
 

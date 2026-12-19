@@ -104,6 +104,14 @@ function buildConfig(source = process.env) {
 
     vision: envBool(source, 'AI_VISION', true),
 
+    imageFetch: {
+      enabled: envBool(source, 'AI_IMAGE_FETCH', true),
+      timeoutMs: envInt(source, 'AI_IMAGE_FETCH_TIMEOUT_MS', 12_000, 2_000, 30_000),
+      maxBytes: envInt(source, 'AI_IMAGE_FETCH_MAX_BYTES', 15 * 1024 * 1024, 100_000, 25 * 1024 * 1024),
+      maxSide: envInt(source, 'AI_IMAGE_FETCH_MAX_SIDE', 1600, 512, 2400),
+      openverseToken: envText(source, 'AI_IMAGE_OPENVERSE_TOKEN', ''),
+    },
+
     voice: {
       enabled: envBool(source, 'AI_VOICE', true),
     },
@@ -196,6 +204,7 @@ function summaryLines(config) {
     `access     ${config.access.mode}${config.access.owners.length ? `, ${config.access.owners.length} owner number(s)` : ''}`,
     `voices     ${config.voice.enabled ? 'on' : 'off'} (speech-to-text via AI_VOICE_*)`,
     `vision     ${config.vision ? 'on' : 'off'}`,
+    `pictures   ${config.imageFetch.enabled ? 'on (real images from Wikimedia, Wikipedia, Openverse and links)' : 'off'}`,
     `groups     ${config.groups.enabled ? config.groups.mode : 'off'}`,
     `stickers   ${config.stickers.enabled ? `on (max ${config.stickers.max})` : 'off'}`,
     `typing     ${config.presence ? 'auto typing on (composing/paused)' : 'off (no typing/recording indicators)'}`,

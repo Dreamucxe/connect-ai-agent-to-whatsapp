@@ -79,6 +79,24 @@ Image downloads are capped at 8 MB. Images are attached only to the current turn
 
 ---
 
+## Real pictures
+
+The agent can fetch and send real existing pictures instead of only describing them. When the model wants a picture it includes a tag such as `[picture: lion]` or `[picture: https://example.com/page]` in its reply; the tag is removed, the picture is sent, and any remaining reply text is sent as usual. Vague references such as "a picture from this", "picture of this" or "get a picture of it" are resolved from the current message, quoted text/link, recent chat history or the assistant's previous explanation. The `.image [query]` command (`.picture` also works) fetches directly without calling the model.
+
+Sources: Wikimedia Commons, Wikipedia (lead and article images), Openverse, and Open Graph / Twitter Card / JSON-LD / article images from a linked page. Every URL is checked to be public http(s) (localhost, private ranges and credentialed URLs are rejected, including after redirects), downloads are size/type limited, SVG is skipped, and images are converted to JPEG with sharp. The caption carries a short credit such as `Image: creator / Wikimedia Commons (CC BY-SA 4.0)` or `Source: example.com`.
+
+| Variable | Default | Description |
+|---|---|---|
+| `AI_IMAGE_FETCH` | `on` | Enable real picture fetching and the picture prompt rule. Set `off` to disable the `[picture: ...]` tag and `.image` command. |
+| `AI_IMAGE_FETCH_TIMEOUT_MS` | `12000` | Per-request timeout for image search, page download and image download (2000–30000 ms). |
+| `AI_IMAGE_FETCH_MAX_BYTES` | `15728640` | Maximum downloaded image size in bytes (15 MB; 100000–26214400). |
+| `AI_IMAGE_FETCH_MAX_SIDE` | `1600` | Maximum width or height of the sent JPEG in pixels (512–2400). Smaller images are not enlarged. |
+| `AI_IMAGE_OPENVERSE_TOKEN` | — | Optional Openverse API token, sent as a Bearer token to avoid anonymous rate limits (429). |
+
+`sharp` is already a dependency for stickers, so no extra system package is needed. Pictures are not generated and are never claimed as AI-generated.
+
+---
+
 ## Stickers
 
 | Variable | Default | Description |

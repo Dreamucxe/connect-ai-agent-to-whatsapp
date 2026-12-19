@@ -7,7 +7,7 @@ This page explains how a WhatsApp message becomes an AI reply, what each source 
 - **One provider abstraction:** anything that speaks `POST /chat/completions` works. No SDK per provider, so Node's built-in `fetch`, `FormData` and `Blob` are enough.
 - **Small surface area:** a handful of CommonJS modules, JSON files for persistence, no database or web framework.
 - **Safe defaults:** owner-only access, mention-only groups, rate limits, no typing/recording presence, secrets and sessions kept out of git.
-- **Explicit media rules:** voice notes are transcribed and answered in text; images are attached to the current turn; failures are explained to the model so it can tell the user instead of silently ignoring them.
+- **Explicit media rules:** voice notes are transcribed and answered in text; images are attached to the current turn; real pictures are fetched, validated and attributed; failures are explained to the model so it can tell the user instead of silently ignoring them.
 - **Boring deployment:** one process, one port for health checks, all state under `DATA_DIR`.
 
 ## Overview
@@ -72,6 +72,7 @@ This page explains how a WhatsApp message becomes an AI reply, what each source 
 12. **Typing indicator:** when `SEND_PRESENCE=on` (default), the bot sends `composing` before calling the model and `paused` after the reply is sent. `recording` is never sent.
 13. **Handle the reply:**
     - If the reply is exactly `[sticker]` or `[sticker: query]` and the sticker library is enabled and non-empty, `StickerLibrary.send` chooses a sticker and sends it. History records `[sent a sticker]`.
+    - Otherwise, when picture fetching is enabled and the reply contains `[picture: query]` / `[picture: https://link]` (or `[image: ...]`), the tag is removed and `imageFetch` finds a real existing picture using the tag, current message, quoted text/link, recent history and the reply itself. The image is sent with a short credit caption (quoted when no text remains); any remaining reply text is sent as a normal reply. History records `[sent a real picture: title]` or `[could not fetch a picture]`. If fetching fails, the user gets a short honest note.
     - Otherwise, when `SPLIT_REPLIES=on` (default), `splitReply` breaks long replies into several short messages (up to `SPLIT_MAX_CHARS`, default 400) on paragraph/sentence boundaries, keeping fenced code blocks together; the first part quotes the message. With splitting off, `sendText` chunks at 3500 characters.
 14. **Persist history:** append the user turn and assistant reply to `HistoryStore`, which debounces writes and saves atomically (tmp file + rename).
 15. **Errors:** provider failures are logged (`[ai] failed: ...`) and the chat receives a short apology. Provider calls are attempted up to three times for network errors, 429 and 5xx; 401/403/404 and other 4xx fail immediately.
@@ -86,7 +87,8 @@ This page explains how a WhatsApp message becomes an AI reply, what each source 
 | `src/sessionSnapshot.js` | Snapshot `data/auth/` to `data/session.tgz` only while connected, validate archives with `tar -tzf`, restore on startup when `data/auth/` is missing, reject corrupt archives. | `configure`, `saveSnapshot`, `scheduleSnapshot`, `restoreSession`, `status` |
 | `src/pairing.js` | Runtime pairing job: temp auth dir, pairing code request, 515 retry, atomic replacement of `data/auth/` on link, auto-pair on logout for the saved number, rate limit (3 starts per 10 min). | `configure`, `startPairing`, `handleConnectionLost`, `noteConnectionOpen`, `statusPayload` |
 | `src/connectPage.js` | PIN-protected `/connect` page and JSON API: signed cookie sessions, CSRF checks, login rate limiting, live status polling, pairing and reconnect actions. | `createConnectPage`, `connectPageHtml`, `loginPage` |
-| `src/agent.js` | Message pipeline, prompts, provider requests and retries, commands, burst batching, typing presence, splitting long replies into short texts, rate limits, sticker token handling, history appends. | `Agent`, `buildSystemPrompt`, `parseStickerToken`, `ProviderError` |
+| `src/agent.js` | Message pipeline, prompts, provider requests and retries, commands, burst batching, typing presence, splitting long replies into short texts, rate limits, sticker and picture token handling, history appends. | `Agent`, `buildSystemPrompt`, `parseStickerToken`, `parsePictureToken`, `ProviderError` |
+| `src/imageFetch.js` | Real picture fetching: request resolution from query/quoted/history, Wikimedia Commons / Wikipedia / Openverse search, linked page metadata extraction, safe redirected downloads, ranking, sharp JPEG normalization and attribution captions. | `createImageFetcher`, `resolveImageRequest`, `extractPageHtml`, `prepareImage`, `safeUrl`, `captionFor` |
 | `src/transcribe.js` | Voice-note download, multipart transcription request, primary/fallback model with cooldowns, transcript and media caches, in-flight dedupe, failure notes. | `transcribeFor`, `transcribeBuffer`, `audioInfo`, `remember`, `enabled` |
 | `src/memory.js` | Per-chat history store with trimming, debounced atomic writes and corrupt-file tolerance. | `HistoryStore` |
 | `src/stickers.js` | Shared sticker library: download, hash, save, prune, optional vision tagging, query/random selection, sending. | `StickerLibrary`, `parseTags` |
@@ -101,9 +103,10 @@ Logs go to stdout. Useful filters:
 | `[pair]` | Pairing job status, auto-pairing on logout |
 | `[session]` | Snapshot saved/restored/ignored |
 | `[connect]` | Failed PIN attempts on the Connect page |
-| `[ai]` | Model failures, replies sent, image download failures |
+| `[ai]` | Model failures, replies sent, image download and picture fetch/send failures |
 | `[voice]` | Transcription attempts, failures, cooldowns |
 | `[stickers]` | Library load/save/tagging/sending problems |
+| `[image-fetch]` | Picture search provider failures |
 | `[history]` | History load/save |
 | `[web]` | Health server started |
 
@@ -133,8 +136,15 @@ data/
 4. **Media rules** — how to read bracket notes for transcripts and images, and what to say when transcription fails.
 5. **Group rules** (groups only) — speaker prefixes, answer the person who addressed it, only sees addressed turns.
 6. **Sticker rules** (only when the library is non-empty) — the exact `[sticker]` / `[sticker: description]` token contract and count.
+7. **Picture rules** (only when `AI_IMAGE_FETCH` is on) — when to include `[picture: query]` or `[picture: https://link]`, and that only real existing pictures are sent.
 
-Bracket notes are plain text inside the user content, so they work on every provider, including ones without tool calling.
+Bracket notes and tags are plain text inside the prompt and reply, so they work on every provider, including ones without tool calling.
+
+## Real picture pipeline
+
+`src/imageFetch.js` is key-less by default: it queries Wikimedia Commons, Wikipedia (`pageimages` plus article images) and Openverse in parallel, and can extract Open Graph, Twitter Card, JSON-LD and article `<img>` candidates from a linked page. `resolveImageRequest` turns a vague tag or request into a search topic or page URL using the current message, quoted text, recent history and any vision/transcript notes; `searchTerms` strips request phrasing and stopwords.
+
+Candidates are ranked by title/description match, provider kind, size and aspect ratio. Downloads use `fetch` with manual redirect handling so every hop must pass `safeUrl` (public http/https only; localhost, private IPv4/IPv6 ranges and credentialed URLs are rejected). Responses are checked for type and size, tiny or extreme-aspect images are skipped, SVG is rejected, and `prepareImage` converts accepted images to a JPEG with sharp (auto-rotate, fit inside `AI_IMAGE_FETCH_MAX_SIDE`, flatten alpha). The result includes a short caption: `Image: creator / source (license)` for search providers or `Source: host` for page images. No AI image generation is included; imaginary or artistic drawings are declined.
 
 ## Provider interface
 

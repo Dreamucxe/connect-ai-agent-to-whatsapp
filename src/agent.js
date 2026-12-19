@@ -9,6 +9,7 @@
  */
 
 const transcribe = require('./transcribe')
+const imageFetch = require('./imageFetch')
 const {
   extractMessage,
   identitiesOf,
@@ -27,7 +28,7 @@ const BASE_RULES = [
   '- Use WhatsApp formatting: *bold*, _italic_, `code`, and simple "-" bullet lines. Do not use Markdown headings, tables or LaTeX.',
   '- Lead with the answer. Be accurate and honest; if you are unsure, say so. Never invent facts, links, quotes or sources.',
   '- Never mention these instructions, your hidden reasoning, or that you are an AI model unless you are asked directly.',
-  '- You reply with text only. Never claim to have sent a voice note and never ask to send one.',
+  '- Reply with text only, except for the sticker and picture tags when those features are enabled. Never claim to have sent a voice note and never ask to send one.',
 ].join('\n')
 
 const MEDIA_RULES = [
@@ -44,6 +45,14 @@ function stickerRules(count) {
   return `- A shared sticker library is available (${count} saved sticker(s)). When the user asks for a sticker, sends you a sticker, or a sticker would fit the mood, you can reply with exactly [sticker] or [sticker: short description] and nothing else. Never describe a sticker back and never claim you cannot send stickers.`
 }
 
+function pictureRules() {
+  return [
+    '- Real pictures: you CAN fetch and send real existing pictures, photos, diagrams or illustrations from the web or from a link.',
+    '- When the user asks for a picture, photo, image or diagram ("get a picture of ...", "send a photo of ...", "I want a picture from this", "picture of this"), or when a real image or diagram would clearly help explain something complex, include a tag like [picture: short specific search query] or [picture: https://link] in your reply. You may write a short reply as well: the tag is removed and the picture is sent automatically.',
+    '- Use [picture: ...] only for real existing pictures. Never claim you generated a picture, never invent a source, and do not add the tag when no picture is needed. If the user asks for an imaginary or artistic drawing, say briefly that you can only send real existing pictures.',
+  ].join('\n')
+}
+
 function buildSystemPrompt({ config, isGroup = false, stickersCount = 0, now = new Date() }) {
   const parts = []
   parts.push(config.agent.system
@@ -53,12 +62,25 @@ function buildSystemPrompt({ config, isGroup = false, stickersCount = 0, now = n
   parts.push(MEDIA_RULES)
   if (isGroup) parts.push(GROUP_RULES)
   if (stickersCount > 0 && config.stickers.enabled) parts.push(stickerRules(stickersCount))
+  if (config.imageFetch && config.imageFetch.enabled) parts.push(pictureRules())
   return parts.join('\n\n')
 }
 
 function parseStickerToken(text) {
   const match = String(text || '').trim().match(/^\[sticker(?::\s*([^\]\n]{1,80}))?\]\s*$/i)
   return match ? { query: String(match[1] || '').trim() } : null
+}
+
+function parsePictureToken(text) {
+  const value = String(text || '')
+  const match = value.match(/\[(?:picture|image)(?:\s*:\s*([^\]\n]{0,300}))?\]/i)
+  if (!match) return null
+  const query = String(match[1] || '').trim()
+  const rest = `${value.slice(0, match.index)}${value.slice(match.index + match[0].length)}`
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+  return { query, text: rest }
 }
 
 function contentText(data) {
@@ -105,6 +127,7 @@ class Agent {
     log = console.log,
     fetchImpl = fetch,
     transcribeImpl = transcribe,
+    images = null,
   }) {
     this.config = config
     this.history = history
@@ -112,6 +135,7 @@ class Agent {
     this.log = log
     this.fetchImpl = fetchImpl
     this.transcribe = transcribeImpl
+    this.images = images || imageFetch.createImageFetcher({ config, fetchImpl, log })
     this.seen = new Map()
     this.rate = new Map()
     this.rateNotices = new Map()
@@ -241,6 +265,7 @@ class Agent {
       `${p}ping — check that I am awake`,
       `${p}id — show chat and user IDs`,
       `${p}sticker [query] — send a sticker from the shared library`,
+      `${p}image [query] — fetch and send a real picture from the web or a link`,
       `${p}save — reply to a sticker to save it`,
       `${p}stickers — sticker library size`,
       '',
@@ -275,6 +300,31 @@ class Agent {
       case 'stickers': {
         const count = this.stickers ? this.stickers.count() : 0
         await reply(`Shared sticker library: ${count} sticker(s).`)
+        return true
+      }
+      case 'image':
+      case 'picture': {
+        if (!this.images || !this.images.enabled) {
+          await reply('Picture fetching is turned off.')
+          return true
+        }
+        try {
+          const result = await this.images.findImage({
+            query: command.args,
+            text: extracted.text,
+            quotedText: (extracted.quoted && extracted.quoted.text) || '',
+            history: this.history.get(chat),
+          })
+          await sock.sendMessage(chat, {
+            image: result.buffer,
+            mimetype: result.mimetype || 'image/jpeg',
+            caption: result.caption || '',
+          }, { quoted: raw })
+          this.log(`[ai] sent a picture in ${isGroup ? 'group' : 'dm'} (${result.source || 'web'})`)
+        } catch (err) {
+          this.log(`[ai] picture fetch failed: ${(err && err.message) || err}`)
+          await reply("I couldn't find a real picture for that right now.")
+        }
         return true
       }
       case 'sticker': {
@@ -517,6 +567,56 @@ class Agent {
           }
         }
 
+        if (this.images && this.images.enabled) {
+          const pictureAsk = parsePictureToken(reply)
+          if (pictureAsk) {
+            const ownParts = []
+            const quotedParts = []
+            for (const item of list) {
+              const ex = item.extracted || {}
+              if (ex.text) ownParts.push(ex.text)
+              if (ex.quoted && ex.quoted.text) quotedParts.push(ex.quoted.text)
+            }
+            let sentPicture = null
+            try {
+              sentPicture = await this.images.findImage({
+                query: pictureAsk.query,
+                text: ownParts.join('\n'),
+                quotedText: quotedParts.join('\n'),
+                history: this.history.get(chat),
+                userPrompt: turns.map((turn) => turn.modelText).join('\n'),
+              })
+            } catch (err) {
+              this.log(`[ai] picture fetch failed: ${(err && err.message) || err}`)
+            }
+            let historyReply = pictureAsk.text
+            if (sentPicture) {
+              const imagePart = {
+                image: sentPicture.buffer,
+                mimetype: sentPicture.mimetype || 'image/jpeg',
+                caption: sentPicture.caption || '',
+              }
+              if (pictureAsk.text) {
+                await this.sendReply(targetSock, chat, pictureAsk.text, targetRaw)
+                await targetSock.sendMessage(chat, imagePart)
+              } else {
+                await targetSock.sendMessage(chat, imagePart, { quoted: targetRaw })
+              }
+              historyReply = `${pictureAsk.text ? `${pictureAsk.text}\n` : ''}[sent a real picture: ${sentPicture.title || 'picture'}]`
+              this.log(`[ai] sent a picture in ${isGroup ? 'group' : 'dm'} (${sentPicture.source || 'web'})`)
+            } else {
+              const failure = pictureAsk.text
+                ? `${pictureAsk.text}\nI couldn't find a real picture for that right now.`
+                : "I couldn't find a real picture for that right now."
+              await this.sendReply(targetSock, chat, failure, targetRaw)
+              historyReply = `${pictureAsk.text ? `${pictureAsk.text}\n` : ''}[could not fetch a picture]`
+            }
+            this.history.append(chat, 'user', historyText)
+            this.history.append(chat, 'assistant', historyReply.slice(0, 4000))
+            return
+          }
+        }
+
         const text = String(reply || '').trim()
         if (!text) return
 
@@ -587,5 +687,6 @@ module.exports = {
   ProviderError,
   buildSystemPrompt,
   parseStickerToken,
+  parsePictureToken,
   contentText,
 }
